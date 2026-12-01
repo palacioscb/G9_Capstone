@@ -8,7 +8,8 @@ Todos con la misma interfaz `procesar(img, usar_ventana, v=None) -> Resultado`:
                      AVIÓN y del objeto circular (revisión de los ayudantes, 18-11-2026:
                      "detector de imagen, no de luz"). Requiere OpenCV.
   DetectorLaserRojo  por COLOR, sobre el plano V, con confirmación de brillo en Y
-                     (algoritmo de mi_proyecto_camara/laser_op.py). Punto láser.
+                     (algoritmo de mi_proyecto_camara/laser_op.py). Punto láser. Modo
+                     "absoluto" (umbrales fijos) o "local" (contraste con el entorno, 01-12-2026).
   DetectorLuz        por BRILLO con búsqueda por bloques (flash del celular).
   DetectorLaser      por BRILLO, sobre el plano Y (el original del esqueleto).
   DetectorAvionRojo  avión por COLOR rojo (plano V). Anterior a la detección por forma:
@@ -221,6 +222,29 @@ class DetectorLaser:
 
 
 # ===========================================================================
+try:
+    import cv2 as _cv2                                   # más rápido; si no está, queda NumPy
+except ImportError:
+    _cv2 = None
+
+
+def media_caja(a, r):
+    """Promedio de `a` en una ventana (2r+1) x (2r+1) centrada en cada píxel. Con OpenCV, filtro
+    de caja con el borde replicado; sin OpenCV, imagen integral con la ventana recortada en los
+    bordes. Lejos del borde de la imagen ambos dan lo mismo."""
+    if _cv2 is not None:
+        return _cv2.blur(a.astype(np.float32), (2 * r + 1, 2 * r + 1), borderType=_cv2.BORDER_REPLICATE)
+    h, w = a.shape
+    ii = np.zeros((h + 1, w + 1), np.int64)
+    ii[1:, 1:] = a.astype(np.int64).cumsum(0).cumsum(1)
+    fy, fx = np.arange(h), np.arange(w)
+    y0, y1 = np.clip(fy - r, 0, h), np.clip(fy + r + 1, 0, h)
+    x0, x1 = np.clip(fx - r, 0, w), np.clip(fx + r + 1, 0, w)
+    s = ii[y1][:, x1] - ii[y0][:, x1] - ii[y1][:, x0] + ii[y0][:, x0]
+    n = (y1 - y0)[:, None] * (x1 - x0)[None, :]
+    return (s / n).astype(np.float32)
+
+
 class DetectorLaserRojo:
     """Detector de láser ROJO por crominancia (plano V del YUV420), de laser_op.py.
     """
@@ -265,6 +289,8 @@ class DetectorLaserRojo:
             wc = int(round((self.ultimo[1] - 0.5) / 2))
             x0, x1 = max(0, uc - m), min(w, uc + m)
             y0, y1 = max(0, wc - m), min(h, wc + m)
+        if getattr(p, "modo", "absoluto") == "local":
+            return self._procesar_local(y, v, x0, y0, x1, y1)
         roi = v[y0:y1, x0:x1]
         if roi.size == 0:
             return Resultado(False, motivo="ventana vacía")
@@ -321,6 +347,82 @@ class DetectorLaserRojo:
 
         conf = float(np.clip((pico - self.V_NEUTRO) / 127.0, 0.0, 1.0))
         return Resultado(True, u_real, w_real, pico, area, conf)
+
+    # ------------------------------------------------------------------
+    def _procesar_local(self, y, v, x0, y0, x1, y1):
+        """Modo "local": el punto debe ser más rojo (ΔV) y más brillante (ΔY) que su ENTORNO.
+        Una pared en sombra o con tinte rojizo es pareja (ΔV ≈ 0); el láser destaca en ambos casos.
+        El campo `pico` del Resultado lleva ΔV (lo que muestra el tablero en «Pico / área»)."""
+        p = self.p
+        h, w = v.shape
+        r = max(1, int(p.radio_fondo))
+        #* El entorno se calcula sobre la ventana AGRANDADA en r: así el borde de la ventana de
+        #* seguimiento tiene su entorno completo, igual que en el cuadro completo.
+        X0, Y0, X1, Y1 = max(0, x0 - r), max(0, y0 - r), min(w, x1 + r), min(h, y1 + r)
+        roi = v[y0:y1, x0:x1]
+        if roi.size == 0:
+            return Resultado(False, motivo="ventana vacía")
+        fondo = media_caja(v[Y0:Y1, X0:X1], r)[y0 - Y0:y1 - Y0, x0 - X0:x1 - X0]
+        d = roi.astype(np.float32) - fondo
+        np.maximum(d, 0.0, out=d)
+        pico_d = float(d.max())
+        if pico_d < p.dv_min:
+            return Resultado(False, pico=int(pico_d), motivo=f"sin contraste rojo (ΔV={pico_d:.0f})")
+
+        # PI-3: bloque b x b de mayor contraste rojo. Sólo suman los píxeles sobre dv_min: el borde
+        #* de una sombra deja una franja LARGA de ΔV bajo que, sumada, le ganaría a un punto chico.
+        b = p.bloque
+        hb, wb = d.shape[0] // b, d.shape[1] // b
+        if hb == 0 or wb == 0:
+            cy, cx = divmod(int(np.argmax(d)), d.shape[1])
+        else:
+            fuerte = np.where(d >= p.dv_min, d, 0.0)
+            suma = fuerte[:hb * b, :wb * b].reshape(hb, b, wb, b).sum(axis=(1, 3))
+            by, bx = divmod(int(suma.argmax()), wb)
+            cx, cy = bx * b + b // 2, by * b + b // 2
+
+        # PI-5: centroide ponderado por el contraste, en un radio 1,5·b alrededor del bloque
+        rad = (3 * b) // 2
+        a0, a1 = max(0, cx - rad), min(d.shape[1], cx + rad)
+        c0, c1 = max(0, cy - rad), min(d.shape[0], cy + rad)
+        ven = d[c0:c1, a0:a1]
+        pico = float(ven.max())
+        if pico < p.dv_min:
+            return Resultado(False, pico=int(pico), motivo=f"bloque sin contraste rojo (ΔV={pico:.0f})")
+        peso = ven - p.frac_corte * pico
+        peso[peso < 0] = 0.0
+        area_v = int(np.count_nonzero(peso))
+        s = float(peso.sum())
+        if s <= 0:
+            return Resultado(False, pico=int(pico), motivo="mancha vacía")
+        vv, uu = np.mgrid[c0:c1, a0:a1]
+        mx = float((peso * uu).sum() / s) + x0
+        my = float((peso * vv).sum() / s) + y0
+        u_real, w_real = 2.0 * mx + 0.5, 2.0 * my + 0.5
+        area = 4 * area_v
+
+        # Contraste de brillo en Y: máximo 7x7 en el punto contra la MEDIANA del entorno
+        #* (la mediana no la sube el propio punto, que ocupa poco del entorno).
+        if p.dy_min > 0:
+            ui, wi = int(u_real), int(w_real)
+            brillo = int(y[max(wi - 3, 0): wi + 4, max(ui - 3, 0): ui + 4].max())
+            R = 2 * r                                    # mismo entorno, en px del plano Y
+            entorno = y[max(wi - R, 0): wi + R + 1, max(ui - R, 0): ui + R + 1]
+            dy = brillo - float(np.median(entorno))
+            if dy < p.dy_min:
+                return Resultado(False, u_real, w_real, int(pico), area,
+                                 motivo=f"rojo sin contraste de brillo (ΔY={dy:.0f})")
+
+        # PI-6: validación (igual que el modo absoluto)
+        if not (p.area_min <= area <= p.area_max):
+            return Resultado(False, u_real, w_real, int(pico), area, motivo=f"área {area} fuera de rango")
+        if self.ultimo is not None:
+            salto = np.hypot(u_real - self.ultimo[0], w_real - self.ultimo[1])
+            if salto > p.salto_max_px:
+                return Resultado(False, u_real, w_real, int(pico), area, motivo=f"salto {salto:.0f} px")
+
+        conf = float(np.clip(pico / 64.0, 0.0, 1.0))
+        return Resultado(True, u_real, w_real, int(pico), area, conf)
 
 
 # ===========================================================================

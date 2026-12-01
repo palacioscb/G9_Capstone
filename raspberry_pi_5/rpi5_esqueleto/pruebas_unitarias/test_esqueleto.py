@@ -1247,6 +1247,105 @@ def test_main_por_defecto_segun_el_equipo():
         importlib.util.find_spec = real
 
 
+# ---------------------------------------------------------------------------
+# Detector rojo en modo "local" (01-12-2026): contraste con el entorno
+# ---------------------------------------------------------------------------
+def _pared_con_sombra(laser=None, led=None):
+    """Pared de 640x480: mitad izquierda iluminada con tinte rojizo (Y=180, V=152), mitad derecha
+    en sombra (Y=40, V=133). laser=(u, w, dV, dY): punto gaussiano. led=(u, w, dV): rojo sin brillo."""
+    H, W = 480, 640
+    y = np.full((H, W), 40.0, np.float32)
+    y[:, :W // 2] = 180.0
+    v = np.full((H // 2, W // 2), 133.0, np.float32)
+    v[:, :W // 4] = 152.0
+    rng = np.random.default_rng(1)
+    y += rng.normal(0, 2, y.shape)
+    v += rng.normal(0, 1, v.shape)
+    for punto, con_brillo in ((laser, True), (led, False)):
+        if punto is None:
+            continue
+        u, w, dv = punto[:3]
+        yy, xx = np.mgrid[0:H, 0:W]
+        g = np.exp(-((xx - u) ** 2 + (yy - w) ** 2) / (2 * 3.0 ** 2))
+        if con_brillo:
+            y += punto[3] * g
+        vv, vx = np.mgrid[0:H // 2, 0:W // 2]
+        v += dv * np.exp(-((2 * vx + 0.5 - u) ** 2 + (2 * vv + 0.5 - w) ** 2) / (2 * 3.0 ** 2))
+    return np.clip(y, 0, 255).astype(np.uint8), np.clip(v, 0, 255).astype(np.uint8)
+
+
+def _p_local(**kw):
+    import copy
+    p = copy.copy(Parametros().deteccion_roja)
+    p.modo = "local"
+    for k, x in kw.items():
+        setattr(p, k, x)
+    return p
+
+
+def test_detector_rojo_local_pared_iluminada_y_en_sombra():
+    # Con umbral absoluto no hay un valor que sirva: el tinte de la pared iluminada (V=152) supera
+    # 150, y el láser en la sombra (133 + 14 ≈ 147) no lo alcanza.
+    abs_ = DetectorLaserRojo(Parametros().deteccion_roja)
+    y, v = _pared_con_sombra()
+    assert abs_.procesar(y, False, v).valido                                       # falso positivo
+    y, v = _pared_con_sombra(laser=(480, 240, 14, 40))
+    r = DetectorLaserRojo(Parametros().deteccion_roja).procesar(y, False, v)
+    assert not r.valido or math.hypot(r.u - 480, r.w - 240) > 50           # no encuentra el láser
+    # Modo local: sin láser no hay nada (ni siquiera en el borde de la sombra) ...
+    y, v = _pared_con_sombra()
+    r = DetectorLaserRojo(_p_local()).procesar(y, False, v)
+    assert not r.valido and "contraste" in r.motivo, r.motivo
+    # ... y el láser se encuentra en la sombra y en la zona iluminada, con error subpíxel.
+    for (u, w, dv, dy) in ((480, 240, 22, 40), (160, 300, 22, 60), (330, 120, 22, 40)):
+        y, v = _pared_con_sombra(laser=(u, w, dv, dy))
+        r = DetectorLaserRojo(_p_local()).procesar(y, usar_ventana=False, v=v)
+        assert r.valido, (u, w, r.motivo)
+        assert math.hypot(r.u - u, r.w - w) < 1.0, (u, w, r.u, r.w)
+        assert r.pico >= 15                                  # «Pico» muestra ΔV en modo local
+
+
+def test_detector_rojo_local_led_sin_brillo_y_ventana():
+    # Un punto rojo sin brillo propio (LED o perilla) se descarta por ΔY; con dy_min = 0 pasa.
+    y, v = _pared_con_sombra(led=(480, 240, 25))
+    r = DetectorLaserRojo(_p_local()).procesar(y, usar_ventana=False, v=v)
+    assert not r.valido and "ΔY" in r.motivo, r.motivo
+    assert DetectorLaserRojo(_p_local(dy_min=0)).procesar(y, usar_ventana=False, v=v).valido
+    # Seguimiento con ventana: el punto cruza de la luz a la sombra sin perderse. Justo sobre un
+    # borde de sombra perfectamente nítido el centroide se corre algo más (< 2 px).
+    d = DetectorLaserRojo(_p_local())
+    for u in range(290, 352, 6):
+        y, v = _pared_con_sombra(laser=(u, 200, 22, 40))
+        r = d.procesar(y, usar_ventana=True, v=v)
+        assert r.valido and abs(r.u - u) < 2.0, (u, r.motivo, r.u)
+    # El modo absoluto sigue siendo el de antes por defecto.
+    assert Parametros().deteccion_roja.modo == "absoluto"
+
+
+def test_ajuste_modo_local_desde_el_tablero():
+    import argparse
+    import main as programa
+    from pt.ajustes import Ajustes
+    from pt.control import ReferenciaVisual
+    Pp = Parametros()
+    a = argparse.Namespace(detector="rojo")
+    dets = programa.crear_detectores(Pp)
+    sup = Supervisor(Pp.supervisor)
+    sup.estado = Estado.SEGUIMIENTO
+    aj = Ajustes(programa.lista_de_ajustes(a, Pp, con_camara=True))
+    vivo = programa.AjustesEnVivo(aj, a, Pp, None, dets, ReferenciaVisual(Pp, Geometria.desde_parametros(Pp)), sup)
+    assert aj.pedir({"rojo.modo": "relativo"})[1]                    # opción inexistente: rechazada
+    assert aj.pedir({"rojo.dv_min": 0})[1] and aj.pedir({"rojo.radio_fondo": 100})[1]
+    aj.pedir({"rojo.modo": "local", "rojo.dv_min": 25, "rojo.dy_min": 0, "rojo.radio_fondo": 8})
+    det = vivo.aplicar(dets["rojo"], 1.0)
+    p = Pp.deteccion_roja
+    assert det.p is p and (p.modo, p.dv_min, p.dy_min, p.radio_fondo) == ("local", 25, 0, 8)
+    assert sup.estado == Estado.SEGUIMIENTO                          # cambiar el modo no interrumpe el seguimiento
+    aj.pedir({"rojo.modo": "absoluto"})
+    vivo.aplicar(det, 1.1)
+    assert p.modo == "absoluto"
+
+
 if __name__ == "__main__":
     fallas = 0
     for nombre, f in list(globals().items()):

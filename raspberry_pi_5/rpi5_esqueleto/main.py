@@ -211,6 +211,24 @@ def lista_de_ajustes(a, P, con_camara):
                detector="rojo", ayuda="128 = neutro, 255 = rojo puro."),
         Ajuste("rojo.y_min", "Brillo mínimo (plano Y)", "Detector", "int", P.deteccion_roja.y_min, 0, 255, 1,
                detector="rojo", ayuda="0 = sin confirmación de brillo."),
+        #* Modo local (01-12-2026): umbral RELATIVO al entorno, para pared iluminada y en sombra.
+        Ajuste("rojo.modo", "Modo de umbral", "Detector", "opcion", P.deteccion_roja.modo,
+               opciones=("absoluto", "local"), detector="rojo",
+               ayuda="absoluto = umbrales fijos (v_umbral, y_min), como siempre. local = el punto debe ser más rojo y más "
+                     "brillante que lo que lo rodea (ΔV, ΔY): sirve igual con luz y en sombra. En modo local se ignoran "
+                     "v_umbral y y_min, y «Pico / área» muestra ΔV."),
+        Ajuste("rojo.dv_min", "Contraste rojo mínimo ΔV (modo local)", "Detector", "int", P.deteccion_roja.dv_min,
+               1, 127, 1, detector="rojo",
+               ayuda="Cuánto más rojo que su entorno debe ser el punto. Con el láser apagado, «Pico / área» muestra el ΔV "
+                     "máximo de la escena: dejar este valor por encima de eso y por debajo del ΔV del láser."),
+        Ajuste("rojo.dy_min", "Contraste de brillo mínimo ΔY (modo local)", "Detector", "int", P.deteccion_roja.dy_min,
+               0, 255, 1, detector="rojo",
+               ayuda="Cuánto más brillante que su entorno debe ser el punto (descarta LEDs y bordes rojos oscuros). "
+                     "0 = sin confirmación. El motivo de rechazo muestra el ΔY medido."),
+        Ajuste("rojo.radio_fondo", "Radio del entorno (modo local)", "Detector", "int", P.deteccion_roja.radio_fondo,
+               4, 40, 1, "px V", detector="rojo",
+               ayuda="Tamaño del entorno con que se compara el punto, en px del plano V (×2 en la imagen). Debe ser varias "
+                     "veces el radio del punto. Más grande: más estable; más chico: se adapta a sombras de borde más marcado."),
         Ajuste("luz.umbral", "Umbral de brillo", "Detector", "int", P.deteccion_luz.umbral, 1, 255, 1, detector="luz"),
         Ajuste("luz.min_pix", "Píxeles mínimos", "Detector", "int", P.deteccion_luz.min_pix, 1, 500, 1, "px", detector="luz"),
         *[aj for nombre, pf in (("avion", P.forma_avion), ("ovni", P.forma_ovni)) for aj in (

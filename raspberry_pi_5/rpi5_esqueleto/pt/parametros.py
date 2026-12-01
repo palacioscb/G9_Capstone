@@ -129,6 +129,14 @@ class DeteccionRoja:
     area_min: int = 2             # área válida, en px reales
     area_max: int = 1600
     salto_max_px: float = 80.0
+    #* Modo de umbral (01-12-2026). "absoluto" = el de siempre (v_umbral, y_min). "local" = se
+    #* compara el punto con su ENTORNO: ΔV = V − promedio de V alrededor, ΔY = brillo − mediana de Y
+    #* alrededor. Así el mismo umbral sirve en la pared iluminada y en la pared en sombra.
+    #* En modo local se ignoran v_umbral y y_min.
+    modo: str = "absoluto"
+    dv_min: int = 15              # contraste rojo mínimo ΔV (modo local)
+    dy_min: int = 10              # contraste de brillo mínimo ΔY (modo local; 0 = sin confirmación)
+    radio_fondo: int = 12         # radio del entorno en px del plano V (12 = ventana de ~50 px reales)
 
 
 # ---------------------------------------------------------------------------
