@@ -265,6 +265,19 @@ def lista_de_ajustes(a, P, con_camara):
                detector="avion_rojo", ayuda="128 = neutro, 255 = rojo puro."),
         Ajuste("avion_rojo.min_pix", "Píxeles mínimos (plano V)", "Detector", "int", P.deteccion_avion.min_pix, 1, 500, 1, "px",
                detector="avion_rojo"),
+        #* Modo local (01-12-2026), como el del láser: umbral RELATIVO al entorno, para luz y sombra.
+        Ajuste("avion_rojo.modo", "Modo de umbral", "Detector", "opcion", P.deteccion_avion.modo,
+               opciones=("absoluto", "local"), detector="avion_rojo",
+               ayuda="absoluto = umbral fijo v_umbral, como siempre. local = el avión debe ser más rojo que lo que lo rodea (ΔV): "
+                     "sirve igual con luz y en sombra. En modo local se ignora v_umbral, y «Pico / área» muestra ΔV."),
+        Ajuste("avion_rojo.dv_min", "Contraste rojo mínimo ΔV (modo local)", "Detector", "int", P.deteccion_avion.dv_min,
+               1, 127, 1, detector="avion_rojo",
+               ayuda="Cuánto más rojo que su entorno debe ser el avión. Sin avión, «Pico / área» muestra el ΔV máximo de la "
+                     "escena: dejar este valor por encima de eso y por debajo del ΔV del avión. «Píxeles mínimos» sigue valiendo."),
+        Ajuste("avion_rojo.radio_fondo", "Radio del entorno (modo local)", "Detector", "int", P.deteccion_avion.radio_fondo,
+               4, 80, 1, "px V", detector="avion_rojo",
+               ayuda="Tamaño del entorno con que se compara, en px del plano V (×2 en la imagen). Debe ser VARIAS VECES el avión: "
+                     "si el avión se ve más grande (más cerca), subirlo; si no, el centro del avión pierde contraste."),
         Ajuste("brillo.umbral_abs", "Umbral de brillo", "Detector", "int", P.deteccion.umbral_abs, 1, 255, 1,
                detector="brillo"),
         #? Piso de 0,60: con orden 3 a 80 fps, más abajo la predicción amplifica el ruido y la traza

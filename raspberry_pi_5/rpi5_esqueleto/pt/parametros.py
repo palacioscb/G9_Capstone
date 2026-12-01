@@ -70,6 +70,13 @@ class DeteccionAvion:
     bloque_global: int = 8
     ventana_seguimiento: int = 80
     salto_max_px: float = 80.0
+    #* Modo de umbral (01-12-2026), igual que el láser: "absoluto" = v_umbral fijo, como siempre;
+    #* "local" = el avión debe ser más rojo que su ENTORNO (ΔV = V − promedio de V alrededor), así
+    #* el mismo umbral sirve con luz y en sombra. En modo local se ignora v_umbral. Sin ΔY: un
+    #* avión pintado de rojo no tiene por qué ser más brillante que el fondo.
+    modo: str = "absoluto"
+    dv_min: int = 15              # contraste rojo mínimo ΔV (modo local)
+    radio_fondo: int = 25         # radio del entorno en px del plano V: varias veces el avión (~17 x 10 px de V a 2 m)
 
 
 @dataclass

@@ -1346,6 +1346,91 @@ def test_ajuste_modo_local_desde_el_tablero():
     assert p.modo == "absoluto"
 
 
+# ---------------------------------------------------------------------------
+# Avión rojo en modo "local" (01-12-2026): contraste con el entorno, como el láser
+# ---------------------------------------------------------------------------
+def _v_avion(avion=None):
+    """Plano V 320x240: mitad izquierda iluminada con tinte rojizo (V=152), mitad derecha en sombra
+    (V=133). avion=(uc, wc, dV) en px del plano V: elipse de 17 x 10 px (el avión a ~2 m).
+    Devuelve (v, centro esperado en px del cuadro completo, con la convención del detector: 2·V)."""
+    rng = np.random.default_rng(2)
+    v = np.full((240, 320), 133.0, np.float32)
+    v[:, :160] = 152.0
+    v += rng.normal(0, 1, v.shape)
+    centro = None
+    if avion is not None:
+        uc, wc, dv = avion
+        yy, xx = np.mgrid[0:240, 0:320]
+        m = ((xx - uc) / 8.5) ** 2 + ((yy - wc) / 5.0) ** 2 <= 1.0
+        v[m] += dv
+        centro = (2.0 * xx[m].mean(), 2.0 * yy[m].mean())
+    return np.clip(v, 0, 255).astype(np.uint8), centro
+
+
+def _det_avion_local(**kw):
+    from pt.deteccion import DetectorAvionRojo
+    Pp = Parametros()
+    Pp.deteccion_avion.modo = "local"
+    for k, x in kw.items():
+        setattr(Pp.deteccion_avion, k, x)
+    return DetectorAvionRojo(Pp)
+
+
+def test_detector_avion_rojo_local_luz_y_sombra():
+    from pt.deteccion import DetectorAvionRojo
+    # Con umbral absoluto no hay un valor que sirva: el tinte de la zona iluminada (152) le gana
+    # o empata al avión en la sombra (133 + 20 = 153).
+    Pa = Parametros()
+    Pa.deteccion_avion.v_umbral = 150
+    v, c = _v_avion((240, 120, 20))
+    r = DetectorAvionRojo(Pa).procesar(None, usar_ventana=False, v=v)
+    assert not r.valido or math.hypot(r.u - c[0], r.w - c[1]) > 30     # no encuentra el avión
+    # Modo local: sin avión no hay nada (ni en el borde de la sombra) ...
+    v, _ = _v_avion()
+    r = _det_avion_local().procesar(None, usar_ventana=False, v=v)
+    assert not r.valido and "contraste" in r.motivo, r.motivo
+    # ... y el avión se encuentra en la sombra y en la zona iluminada.
+    for av in ((240, 120, 20), (80, 150, 20), (250, 60, 30)):
+        v, c = _v_avion(av)
+        r = _det_avion_local().procesar(None, usar_ventana=False, v=v)
+        assert r.valido, (av, r.motivo)
+        assert math.hypot(r.u - c[0], r.w - c[1]) < 1.5, (av, r.u, r.w, c)
+        assert r.pico >= 15                                     # «Pico» muestra ΔV
+
+
+def test_detector_avion_rojo_local_cruza_la_sombra():
+    # Centroide binario: al cruzar un borde de sombra perfectamente nítido el error queda bajo 3 px
+    # (ponderado por ΔV se iba a ~7 px con este contraste).
+    d = _det_avion_local()
+    for uc in range(140, 182, 2):                               # cruza el borde luz/sombra (u = 160 en V)
+        v, c = _v_avion((uc, 100, 25))
+        r = d.procesar(None, usar_ventana=True, v=v)
+        assert r.valido and abs(r.u - c[0]) < 3.0, (uc, r.motivo, r.u, c)
+    # min_pix sigue valiendo en modo local: una mancha chica no pasa.
+    v, _ = _v_avion((240, 120, 25))
+    assert not _det_avion_local(min_pix=400).procesar(None, usar_ventana=False, v=v).valido
+    assert Parametros().deteccion_avion.modo == "absoluto"     # por defecto, como antes
+
+
+def test_ajuste_modo_local_avion_rojo_desde_el_tablero():
+    import argparse
+    import main as programa
+    from pt.ajustes import Ajustes
+    from pt.control import ReferenciaVisual
+    Pp = Parametros()
+    a = argparse.Namespace(detector="avion_rojo")
+    dets = programa.crear_detectores(Pp)
+    sup = Supervisor(Pp.supervisor)
+    aj = Ajustes(programa.lista_de_ajustes(a, Pp, con_camara=True))
+    vivo = programa.AjustesEnVivo(aj, a, Pp, None, dets, ReferenciaVisual(Pp, Geometria.desde_parametros(Pp)), sup)
+    assert aj.pedir({"avion_rojo.modo": "relativo"})[1] and aj.pedir({"avion_rojo.radio_fondo": 200})[1]
+    aj.pedir({"avion_rojo.modo": "local", "avion_rojo.dv_min": 22, "avion_rojo.radio_fondo": 30})
+    det = vivo.aplicar(dets["avion_rojo"], 1.0)
+    p = Pp.deteccion_avion
+    assert det.p is p and (p.modo, p.dv_min, p.radio_fondo) == ("local", 22, 30)
+    assert Pp.deteccion_roja.modo == "absoluto"                 # el láser no se toca
+
+
 if __name__ == "__main__":
     fallas = 0
     for nombre, f in list(globals().items()):

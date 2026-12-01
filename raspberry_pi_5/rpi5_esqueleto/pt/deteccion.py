@@ -84,7 +84,9 @@ class DetectorAvionRojo:
             self.ultimo = (r.u, r.w)
         return r
 
-    def _centroide(self, v_mat, cx, cy):
+    def _centroide(self, v_mat, cx, cy, umbral=None):
+        #* umbral None = modo absoluto (v_umbral sobre V, como siempre). Con un número, v_mat es el
+        #* mapa de contraste ΔV del modo local y umbral es dv_min.
         p = self.p
         h, w = v_mat.shape
         r = p.roi_r
@@ -93,15 +95,24 @@ class DetectorAvionRojo:
         win = v_mat[y0:y1, x0:x1]
         if win.size == 0:
             return None
-            
+
+        local = umbral is not None
+        if not local:
+            umbral = p.v_umbral
         pico = int(win.max())
-        if pico < p.v_umbral:
+        if pico < umbral:
             return None
-        
-        q = win.astype(np.int16) - p.v_umbral
-        np.maximum(q, 0, out=q)
+
+        if local:
+            #* Centroide BINARIO: todo píxel sobre dv_min pesa igual. El avión es un objeto extenso y
+            #* su centro es el de su figura; ponderar por ΔV lo corre hacia el lado iluminado cuando
+            #* cruza el borde de una sombra (ahí el entorno resta contraste a la mitad en sombra).
+            q = (win >= np.float32(umbral)).astype(np.float32)
+        else:
+            q = win.astype(np.int16) - umbral
+            np.maximum(q, 0, out=q)
         area = int(np.count_nonzero(q))
-        s = int(q.sum())
+        s = float(q.sum()) if local else int(q.sum())
         
         if area < p.min_pix or s <= 0:
             return None
@@ -113,35 +124,50 @@ class DetectorAvionRojo:
         w_full = w_v * 2.0
         return u_full, w_full, pico, area
 
-    def _buscar(self, v_mat, b, x_off=0, y_off=0, v_completa=None):
-        if int(v_mat.max()) < self.p.v_umbral:
+    def _buscar(self, v_mat, b, x_off=0, y_off=0, v_completa=None, umbral=None):
+        if int(v_mat.max()) < (self.p.v_umbral if umbral is None else umbral):
             return None
         h, w = v_mat.shape
         hb, wb = h // b, w // b
         if hb == 0 or wb == 0:
             return None
-        suma = v_mat[: hb * b, : wb * b].reshape(hb, b, wb, b).sum(axis=(1, 3), dtype=np.uint32)
+        if umbral is None:
+            suma = v_mat[: hb * b, : wb * b].reshape(hb, b, wb, b).sum(axis=(1, 3), dtype=np.uint32)
+        else:
+            #* Modo local: sólo suman los píxeles sobre dv_min (el borde de una sombra deja una
+            #* franja larga de ΔV bajo que, sumada, podría ganarle al avión).
+            fuerte = np.where(v_mat >= umbral, v_mat, 0.0)
+            suma = fuerte[: hb * b, : wb * b].reshape(hb, b, wb, b).sum(axis=(1, 3))
         by, bx = divmod(int(suma.argmax()), wb)
-        return self._centroide(v_completa, x_off + bx * b + b // 2, y_off + by * b + b // 2)
+        return self._centroide(v_completa, x_off + bx * b + b // 2, y_off + by * b + b // 2, umbral)
 
     def _procesar(self, v, usar_ventana):
         p = self.p
         H, W = v.shape
         res = None
-        
+        umbral = None                                    # modo absoluto
+        if getattr(p, "modo", "absoluto") == "local":
+            #* Mapa de contraste ΔV sobre todo el plano V (~1 ms): desde aquí se busca igual que en
+            #* el modo absoluto, con dv_min en vez de v_umbral. «Pico» pasa a mostrar ΔV.
+            d = v.astype(np.float32) - media_caja(v, max(1, int(p.radio_fondo)))
+            np.maximum(d, 0.0, out=d)
+            v, umbral = d, float(p.dv_min)
+
         if usar_ventana and self.ultimo is not None:
             m = p.ventana_seguimiento // 2
             uc, wc = int(round(self.ultimo[0] / 2.0)), int(round(self.ultimo[1] / 2.0))
             x0, x1 = max(0, uc - m), min(W, uc + m)
             y0, y1 = max(0, wc - m), min(H, wc + m)
-            res = self._buscar(v[y0:y1, x0:x1], p.bloque_ventana, x0, y0, v)
-            
+            res = self._buscar(v[y0:y1, x0:x1], p.bloque_ventana, x0, y0, v, umbral)
+
         if res is None:
-            res = self._buscar(v, p.bloque_global, 0, 0, v)
-            
+            res = self._buscar(v, p.bloque_global, 0, 0, v, umbral)
+
         if res is None:
+            if umbral is not None:
+                return Resultado(False, pico=int(v.max()), motivo=f"sin contraste rojo (ΔV máx={float(v.max()):.0f})")
             return Resultado(False, pico=int(v.max()), motivo="sin avion rojo sobre umbral")
-            
+
         u, w, pico, area = res
         
         if self.ultimo is not None:
@@ -149,7 +175,10 @@ class DetectorAvionRojo:
             if salto > p.salto_max_px:
                 return Resultado(False, u, w, pico, area, motivo=f"salto {salto:.0f} px")
                 
-        conf = float(np.clip((pico - p.v_umbral) / max(255 - p.v_umbral, 1) * 0.5 + 0.5, 0.0, 1.0))
+        if umbral is not None:
+            conf = float(np.clip((pico - umbral) / max(127 - umbral, 1) * 0.5 + 0.5, 0.0, 1.0))
+        else:
+            conf = float(np.clip((pico - p.v_umbral) / max(255 - p.v_umbral, 1) * 0.5 + 0.5, 0.0, 1.0))
         return Resultado(True, u, w, pico, area, conf)
 
 
