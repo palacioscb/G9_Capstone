@@ -23,7 +23,7 @@ El mismo código corre en el PC con una cámara simulada y un ESP32 simulado, en
 | `pt/modelo_eje.py` | Modelo | Planta de pid_t_2, réplica exacta del PI del firmware, polos, Routh, métricas y ajuste de ζ |
 | `pt/supervisor.py` | SE-2 / SE-3 | BÚSQUEDA ⇄ SEGUIMIENTO ⇄ PÉRDIDA ⇄ **BARRIDO**; MODO_SEGURO por enlace caído o falla del ESP32; HOMING por AS5600 |
 | `pt/barrido.py` | CS-5 / SE-2 | Patrón de búsqueda del estado BARRIDO: recorre el campo y vuelve a (0°, 0°) |
-| `pt/registro.py` | MR-2 / CTL-7 | CSV por cuadro: pose, objetivo, consigna, telemetría y error de centrado |
+| `pt/registro.py` | MR-2 / CTL-7 | CSV por cuadro: pose, objetivo, consigna, telemetría y error de centrado. **Apagado salvo que se pida** (ver más abajo) |
 | `pt/monitor_red.py` | MON-1 / MON-2 | Servidor web del tablero en un hilo aparte: flujo en vivo, exportación CSV y `POST /ajustes` (ajustes en vivo) |
 | `pt/recorte.py` | PI-2 | Recorte de la zona de trabajo (cuadrilátero elegido en el tablero): lo de afuera no lo ve el detector. Opcional y apagado por defecto (sección 6) |
 | `pt/ajustes.py` | MON-1 | Parámetros que el tablero puede cambiar en caliente: validación de tipo y rango, cola hacia el lazo y perfiles por objetivo |
@@ -295,6 +295,22 @@ Quita de la vista del **detector** todo lo que está fuera de un cuadrilátero (
 - **Verificado en simulación:** con el recorte apagado, la detección es idéntica al código anterior (480 de 480 cuadros); un recorte que excluye al avión lo pierde y uno que lo incluye lo recupera. Falta probarlo con la cámara real.
 - **Por qué no es un zoom real:** cambiar el recorte o la escala del cuadro rompería la calibración y todo lo que depende de ella.
 - **Con ventana de fondo:** elegir un solo vidrio, sin travesaños ni cortinas, con margen suficiente para que el avión no cruce el límite (en el borde su silueta queda cortada).
+
+## 6b. Qué queda guardado y qué no (04-12-2026)
+
+**Por defecto, una corrida no guarda ningún CSV.** Antes cada ejecución de `main.py` dejaba un registro de la corrida completa en `registros/`, aunque fuera una prueba de dos minutos. Ahora los datos se piden:
+
+| Cómo | Qué guarda | Dónde |
+|---|---|---|
+| `python3 main.py` | nada | — |
+| «Grabar experimento» en el tablero | sólo desde que se aprieta hasta «Detener» | `registros/exp_<etiqueta>_<fecha>.csv` |
+| `main.py --registro` | la corrida entera | `registros/<fuente>_<enlace>_<fecha>.csv` |
+| `main.py --registro otra/carpeta` | la corrida entera | `otra/carpeta/...` |
+| Tablero → «Historial» | los últimos 120 s que hay en memoria | descarga `/historial.csv` |
+
+- La forma normal de medir es **grabar el tramo** desde el tablero: una etiqueta por caso, y cada CSV queda descargable ahí mismo. Es lo que esperan `herramientas/analizar_registro.py` y `comparar_ganancias_ff.py --lab registros/exp_*.csv`.
+- Sin `--registro`, el enlace «Registro completo de la corrida» del tablero aparece apagado y `/registro.csv` devuelve 404. La exportación de `/historial.csv` y `/telemetria.csv` sigue disponible, porque esas salen de memoria.
+- Al terminar, `main.py` dice si guardó algo y dónde.
 
 ## 7. Barrido de búsqueda: el estado BARRIDO (03-12-2026)
 

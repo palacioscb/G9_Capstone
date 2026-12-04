@@ -104,6 +104,7 @@ static uint32_t tUltCtlUs = 0, tUltTelemetriaUs = 0, tUltImanMs = 0;
 static uint32_t tMedUs = 0;                 // instante de la última lectura de sensores (telemetría)
 static uint32_t tHabilitadoMs = 0;          // cuándo se energizaron los drivers
 static uint8_t  sinIman[N_EJES] = {0, 0};   // revisiones seguidas con MD = 0
+static uint32_t tReintentoSensorMs[N_EJES] = {0, 0};  // con la falla declarada, se reintenta a 10 Hz
 static uint8_t  finCuenta[N_EJES] = {0, 0}; // ms seguidos con el final de carrera activo
 
 //* Final de carrera activo (NC en serie: pin en ALTO = algún tope abierto o cable cortado).
@@ -268,8 +269,15 @@ static void pasoControl(float dt, uint32_t ahoraUs) {
   //* interno del AS5600 (con SF = 4x se estabiliza en 0,55 ms; se toma la mitad como retardo).
   tMedUs = ahoraUs - RETARDO_FILTRO_AS5600_US;
   for (uint8_t e = 0; e < N_EJES; e++) {
-    if (!sensor[e].leer() && sensor[e].erroresSeguidos() >= ERRORES_I2C_FALLA) {
-      declararFalla(bitSensor(e), "sensor %s sin respuesta I2C", EJES[e].nombre);
+    //! Con el bus caído, insistir a 1 kHz cuesta hasta I2C_TIMEOUT_MS por intento y arrastra el
+    //! período de control. Con la falla de sensor ya declarada se reintenta a 10 Hz; en cuanto
+    //! el sensor responde, el rearme (e 1 / CMD_HABILITAR) vuelve a dejarlo a 1 kHz.
+    const bool enFallaSensor = (fallas & bitSensor(e)) != 0;
+    if (!enFallaSensor || (millis() - tReintentoSensorMs[e]) >= 100) {
+      if (enFallaSensor) tReintentoSensorMs[e] = millis();
+      if (!sensor[e].leer() && sensor[e].erroresSeguidos() >= ERRORES_I2C_FALLA) {
+        declararFalla(bitSensor(e), "sensor %s sin respuesta I2C", EJES[e].nombre);
+      }
     }
     ej[e].thetaMed = sensor[e].gradosEje();
 
@@ -448,7 +456,33 @@ static void imprimirAyuda() {
     "#   m <N>            micropasos del driver: 1 2 4 8 16 32 (deshabilitado); queda GUARDADO\n"
     "#   i <eje> motor|sensor  invertir signo (deshabilitado); queda GUARDADO\n"
     "#   b borrar         borrar los ajustes guardados (vuelve a config.h)\n"
+    "#   j                barrido de los dos buses I2C (diagnostico del AS5600)\n"
     "#   p                estado        ?  esta ayuda"));
+}
+
+//* Diagnóstico del I2C (04-12-2026). Responde dos preguntas en una: si las líneas están en
+//* reposo altas (hay alimentación y pull-ups en el módulo) y si alguien contesta en el bus.
+//! No tocar con los motores andando: bloquea el lazo unos milisegundos por bus.
+static void barrerI2C() {
+  for (uint8_t e = 0; e < N_EJES; e++) {
+    const ConfigEje& c = EJES[e];
+    //* En reposo, SDA y SCL deben leerse en ALTO: los sube el pull-up del módulo AS5600. Un 0
+    //* significa línea pegada a tierra: módulo sin alimentación, cable en corto o pin dañado.
+    const int nSda = digitalRead(c.pinSda), nScl = digitalRead(c.pinScl);
+    salida->printf("# bus %u (%s): SDA=GPIO%u nivel=%d  SCL=GPIO%u nivel=%d | ",
+                   c.busI2C, c.nombre, c.pinSda, nSda, c.pinScl, nScl);
+    uint8_t n = 0;
+    for (uint8_t dir = 0x08; dir < 0x78; dir++) {
+      bus(e).beginTransmission(dir);
+      if (bus(e).endTransmission() == 0) {
+        salida->printf("%s0x%02X", n ? ", " : "dispositivos: ", dir);
+        n++;
+      }
+    }
+    salida->println(n ? "" : "SIN DISPOSITIVOS (el AS5600 deberia responder en 0x36)");
+  }
+  salida->println(F("# niveles en 0 -> revisar alimentacion 3V3 del modulo y GND comun;"
+                    " niveles en 1 sin dispositivos -> SDA/SCL cruzados o modulo muerto"));
 }
 
 static void imprimirEstado() {
@@ -560,6 +594,7 @@ static void ejecutarLinea(char* linea) {
   switch (cmd[0]) {
     case '?': imprimirAyuda(); break;
     case 'p': imprimirEstado(); break;
+    case 'j': barrerI2C(); break;
     case 'e':
       if (a1 && atoi(a1) == 1) rearmarYHabilitar();
       else irA(DESHABILITADO, "consola");

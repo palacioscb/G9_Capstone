@@ -109,9 +109,22 @@ Consola a **921 600 baudios**: desde la RPi con `python3 -m serial.tools.miniter
 | `i <eje> motor\|sensor` | invertir un signo, guardado |
 | `b borrar` | borrar los ajustes guardados |
 | `z` | cero en la posición actual (con los drivers deshabilitados), guardado |
+| `j` | barrido de los dos buses I2C: nivel de SDA/SCL en reposo y direcciones que responden (diagnóstico del AS5600) |
 | `p` | estado |
 
 Los ejes se escriben `0`/`pan`/`p` o `1`/`tilt`/`t`. Mientras el programa de la RPi está conectado (enlace binario activo), la consola del mismo UART se ignora a propósito. Si el enlace va por UART2, por el USB se aceptan `x`, `p`, `e` y `?`.
+
+## Si un AS5600 no responde
+
+Síntoma: el tablero marca «Sensor pan» (o tilt) y, con `CORE_DEBUG_LEVEL` distinto de 0, el core de Arduino inunda la consola con `requestFrom(): i2cWriteReadNonStop returned Error -1`. Error −1 es de bus: **nadie contesta**, que no es lo mismo que «sin imán» (ahí la lectura funciona y lo que falla es el bit MD del STATUS).
+
+1. `j` en la consola. En reposo SDA y SCL deben leerse en **1** y debe aparecer `0x36` en el bus del eje afectado.
+2. **Nivel 0** en SDA o SCL: no hay pull-up, o sea el módulo está sin alimentación, el cable está en corto, o el pin quedó dañado. Medir V–G de la fila que alimenta ese AS5600: debe dar **3,3 V** (con 5 V los pull-ups del módulo llevan las líneas a 5 V y el ESP32 no lo tolera).
+3. **Nivel 1 y sin dispositivos**: SDA y SCL cruzados, falta el GND común, o el módulo está muerto.
+4. Para separar módulo de placa: intercambiar los dos AS5600. Si la falla sigue el módulo, es el módulo o su cable; si se queda en el mismo eje, es el lado del ESP32.
+5. Con el bus arreglado, `e 1` rearma (se niega mientras el sensor no responda).
+
+Desde el 04-12-2026 el firmware compila con `-DCORE_DEBUG_LEVEL=0` para que esos log internos no salgan por UART0, que es el mismo puerto del enlace con la RPi, y con la falla de sensor ya declarada reintenta la lectura a 10 Hz en vez de 1 kHz, para no arrastrar el período de control.
 
 ## Estados y supervisión local
 

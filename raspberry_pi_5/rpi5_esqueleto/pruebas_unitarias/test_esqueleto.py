@@ -1601,6 +1601,47 @@ def test_ajuste_del_barrido_desde_el_tablero():
 
 
 
+def test_registro_apagado_no_escribe_nada():
+    """Por defecto main.py no guarda CSV: el Registro inactivo no crea archivo ni carpeta."""
+    import tempfile
+    from pt.registro import Registro, Grabacion
+    with tempfile.TemporaryDirectory() as tmp:
+        carpeta = os.path.join(tmp, "registros")
+        r = Registro(carpeta, prefijo="prueba", activo=False)
+        assert r.ruta is None
+        r.fila(k=0, estado="BUSQUEDA", u=1.0)
+        r.cerrar()
+        assert not os.path.exists(carpeta)         # ni siquiera se crea la carpeta
+        #* Las grabaciones del tablero sí escriben, en esa misma carpeta.
+        g = Grabacion(carpeta)
+        ruta = g.iniciar("caso1")
+        g.fila(k=0, estado="SEGUIMIENTO", u=1.0)
+        nombre, ruta2, filas = g.detener()
+        assert os.path.exists(ruta) and ruta2 == ruta and filas == 1
+        #* Y con activo=True vuelve a escribir la corrida entera.
+        r2 = Registro(carpeta, prefijo="completa", activo=True)
+        r2.fila(k=0, estado="SEGUIMIENTO", u=1.0)
+        r2.cerrar()
+        assert os.path.exists(r2.ruta) and r2.n == 1
+
+
+def test_main_sin_registro_por_defecto():
+    """La opción --registro es opcional: sin ella a.registro es None; «--registro» solo usa la
+    carpeta por defecto y «--registro otra» la indicada."""
+    import importlib
+    import sys as _sys
+    programa = importlib.import_module("main")
+    argv = _sys.argv
+    try:
+        for args, esperado in [([], None), (["--registro"], programa.CARPETA_REGISTROS),
+                               (["--registro", "otra/carpeta"], "otra/carpeta")]:
+            _sys.argv = ["main.py"] + args
+            assert programa.argumentos().registro == esperado, args
+    finally:
+        _sys.argv = argv
+
+
+
 if __name__ == "__main__":
     fallas = 0
     for nombre, f in list(globals().items()):

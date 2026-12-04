@@ -36,15 +36,24 @@ COLUMNAS = [
 
 
 class Registro:
-    def __init__(self, carpeta="registros", prefijo="sesion"):
+    #* activo=False (04-12-2026): no se crea ningún archivo y fila() no hace nada. Es como parte
+    #* main.py por defecto: una corrida de prueba no debe dejar CSV. Se piden con --registro, o
+    #* grabando sólo el tramo que interesa desde el tablero (Grabacion, más abajo).
+    def __init__(self, carpeta="registros", prefijo="sesion", activo=True):
+        self.activo = bool(activo)
+        self.ruta = self.f = self.w = None
+        self.n = 0
+        if not self.activo:
+            return
         os.makedirs(carpeta, exist_ok=True)
         self.ruta = os.path.join(carpeta, f"{prefijo}_{datetime.now():%Y%m%d_%H%M%S}.csv")
         self.f = open(self.ruta, "w", newline="")
         self.w = csv.DictWriter(self.f, fieldnames=COLUMNAS, extrasaction="ignore")
         self.w.writeheader()
-        self.n = 0
 
     def fila(self, **kv):
+        if not self.activo:
+            return
         self.w.writerow({k: (f"{v:.4f}" if isinstance(v, float) else v) for k, v in kv.items()})
         self.n += 1
         if self.n % 80 == 0:
@@ -53,15 +62,16 @@ class Registro:
             self.f.flush()
 
     def cerrar(self):
-        self.f.close()
+        if self.f is not None:
+            self.f.close()
 
 
 class Grabacion:
     """Experimentos guardados aparte, uno por archivo, mientras la corrida sigue (tablero).
 
-    El registro de la corrida completa (Registro) no cambia. Al iniciar una grabación con una
-    etiqueta, las mismas filas se escriben además en registros/exp_<etiqueta>_<fecha>.csv hasta
-    que se detiene. Así cada caso de una comparación (ganancias A sin ω_ff, A con ω_ff...) queda
+    Es la forma normal de guardar datos: el registro de la corrida completa está apagado salvo
+    que se pida con --registro. Al iniciar una grabación con una etiqueta, las filas se escriben
+    en registros/exp_<etiqueta>_<fecha>.csv hasta que se detiene. Así cada caso de una comparación (ganancias A sin ω_ff, A con ω_ff...) queda
     en su propio CSV, listo para herramientas/comparar_ganancias_ff.py --lab."""
 
     def __init__(self, carpeta="registros"):

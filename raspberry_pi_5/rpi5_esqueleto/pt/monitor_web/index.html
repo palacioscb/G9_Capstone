@@ -326,7 +326,7 @@ pre { margin: 0; font-size: 12px; white-space: pre-wrap; color: var(--ink-2); ma
       <div class="sub" id="x-hist">Últimos segundos en memoria, una fila por cuadro.</div>
       <a class="btn" href="/telemetria.csv" id="x-tel">Telemetría ESP32 a 200 Hz (CSV)</a>
       <div class="sub">θ_med, θ_ref y ω_cmd del lazo interno.</div>
-      <a class="btn" href="/registro.csv">Registro completo de la corrida (CSV)</a>
+      <a class="btn" href="/registro.csv" id="x-reg-a">Registro completo de la corrida (CSV)</a>
       <div class="sub num" id="x-reg">—</div>
     </div>
   </section>
@@ -874,6 +874,12 @@ fetch("/config").then(r => r.json()).then(cfg => {
   $("x-reg").textContent = CFG.registro || "";
   $("x-hist").textContent = `Últimos ${Math.round(CFG.segundos)} s en memoria, una fila por cuadro (${CFG.fps} Hz).`;
   if (!CFG.telemetria) { $("x-tel").setAttribute("aria-disabled", "true"); $("x-tel").textContent = "Telemetría ESP32 (no disponible en este modo)"; }
+  // Sin --registro no hay CSV de la corrida: el enlace se apaga y se dice cómo obtener datos.
+  if (!CFG.registro) {
+    $("x-reg-a").setAttribute("aria-disabled", "true");
+    $("x-reg-a").textContent = "Registro de la corrida (no se está guardando)";
+    $("x-reg").textContent = "Esta corrida no guarda CSV. Usa «Grabar experimento» aquí abajo, o arranca main.py con --registro.";
+  }
   if (!CFG.imagen_hz) $("img-msg").textContent = "Imagen desactivada (--monitor-imagen-hz 0, o falta OpenCV en la RPi).";
   else if (CFG.video) iniciarVideo();
   else setInterval(pedirImagen, 1000 / CFG.imagen_hz);

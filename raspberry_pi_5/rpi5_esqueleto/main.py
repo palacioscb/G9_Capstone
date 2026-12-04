@@ -41,6 +41,9 @@ from pt.barrido import Barrido
 from pt.enlace import EnlaceNulo, EnlaceTrama, EnlaceSimulado
 from pt.registro import Registro, Grabacion
 
+#* Carpeta donde van los CSV cuando se piden (--registro, y las grabaciones del tablero).
+CARPETA_REGISTROS = "registros"
+
 #* Objetivos que se pueden elegir (opción --detector y tablero).
 DETECTORES = ("rojo", "luz", "avion", "ovni", "avion_rojo", "brillo")
 #* Con la protección de salto desactivada (ajuste "<detector>.salto_activo" del tablero), salto_max_px vale esto:
@@ -96,7 +99,12 @@ def argumentos():
     ap.add_argument("--sin-perfil", action="store_true",
                     help="no aplicar el perfil del objetivo (perfiles.json) ni al partir con --fuente camara "
                          "ni al cambiar de detector en el tablero; los botones de perfil siguen disponibles")
-    ap.add_argument("--registro", default="registros", help="carpeta de salida del CSV")
+    #* 04-12-2026: por defecto NO se guarda nada. Antes cada ejecución dejaba un CSV de la
+    #* corrida completa en registros/, aunque fuera una prueba de dos minutos.
+    ap.add_argument("--registro", nargs="?", const=CARPETA_REGISTROS, default=None, metavar="CARPETA",
+                    help="guarda un CSV por cuadro de TODA la corrida. Sin esta opción no se guarda nada. "
+                         f"«--registro» usa {CARPETA_REGISTROS}/; «--registro otra/carpeta» la que se indique. "
+                         "Para guardar sólo un tramo, usar «Grabar experimento» en el tablero.")
     #* MON-1 / MON-2: tablero web en la red local, en un hilo aparte (sin monitor HDMI).
     red = ap.add_argument_group("monitoreo por red (MON-1 / MON-2)")
     red.add_argument("--monitor", action="store_true",
@@ -749,7 +757,10 @@ def main():
     sup = Supervisor(P.supervisor, con_actuadores=(a.enlace != "nulo"))
     #* Patrón de búsqueda (estado BARRIDO, entre PÉRDIDA y BÚSQUEDA): pt/barrido.py.
     barrido = Barrido(P.barrido, P.lazo.lim_pan_deg, P.lazo.lim_tilt_deg)
-    reg = Registro(a.registro, prefijo=f"{a.fuente}_{a.enlace}")
+    #* Sin --registro, el Registro queda inactivo: no crea archivo y fila() no hace nada. Las
+    #* grabaciones del tablero sí escriben, en la misma carpeta.
+    reg = Registro(a.registro or CARPETA_REGISTROS, prefijo=f"{a.fuente}_{a.enlace}",
+                   activo=a.registro is not None)
     vista = Ventana(geo) if a.ventana else None
     vivo = None
     recorte = None                                  #* recorte de imagen del tablero (None = sin la herramienta)
@@ -775,7 +786,7 @@ def main():
               + (f" | de la línea de comandos: {', '.join(excluir_inicio)}" if excluir_inicio else "")
               + ". Para partir sin perfil: --sin-perfil")
     #* Mando del ESP32 y grabación de experimentos desde el tablero (pt/mando.py).
-    grab = Grabacion(a.registro)
+    grab = Grabacion(a.registro or CARPETA_REGISTROS)
     mando = None
     if a.monitor and not a.monitor_solo_lectura and not a.sin_mando:
         from pt.mando import Mando
@@ -992,7 +1003,9 @@ def main():
         print(f"ESP32 al final: {tel.nombre_estado}, fallas: {tel.texto_fallas}")
     for linea in list(getattr(enl, "textos", []))[-10:]:
         print(f"  ESP32 {linea}")
-    print(f"Registro: {reg.ruta}")
+    print(f"Registro: {reg.ruta}" if reg.ruta else
+          "Sin registro: esta corrida no guardó ningún CSV. Para guardarlo entero, --registro; "
+          "para guardar sólo un tramo, «Grabar experimento» en el tablero.")
 
     #* Con --monitor el tablero queda abierto al terminar (motores ya deshabilitados), para
     #* revisar y exportar los datos desde el navegador. Se cierra con Ctrl+C.
