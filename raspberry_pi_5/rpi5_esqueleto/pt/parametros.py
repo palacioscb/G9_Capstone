@@ -205,8 +205,15 @@ class Barrido:
 @dataclass
 class Supervisor:
     n_adquisicion: int = 5        # cuadros válidos consecutivos para pasar a SEGUIMIENTO
+    #* t_perdida_s es la ventana en que el predictor SIGUE MANDANDO sin medición (el RLS
+    #* extrapola y la plataforma sigue la predicción). Medido el 17-11 con orden 3 y λ = 0,80:
+    #* a 300 ms de oclusión el error es 0,69° RMS y crece rápido, y EP-4 declara la
+    #* extrapolación no confiable a los 0,5 s (t_max_s). Por eso 0,3 s y no más.
     t_perdida_s: float = 0.3      # sin detección válida -> PÉRDIDA
-    t_reintento_s: float = 2.0    # en PÉRDIDA sin reaparición -> BÚSQUEDA
+    #* En PÉRDIDA la plataforma RETIENE la última referencia (no persigue la predicción) por si
+    #* el objetivo reaparece donde estaba. 3 s (04-12-2026, antes 2): pasado ese tiempo se da por
+    #* perdido de verdad y se pasa a BARRIDO, o a BÚSQUEDA si no se puede barrer.
+    t_reintento_s: float = 3.0    # en PÉRDIDA sin reaparición -> BARRIDO (o BÚSQUEDA)
     conf_min: float = 0.2         # confianza de EP-5 bajo este valor -> PÉRDIDA
     t_rearme_auto_s: float = 1.0  # MODO_SEGURO con motores cortados: enlace sano este tiempo -> rearme solo
     t_gracia_rearme_s: float = 0.3  # tras un rearme, plazo para que el ESP32 informe su estado nuevo
@@ -220,6 +227,12 @@ class LazoExterno:
     #* La ley de posición (PI de pid_t_2) corre en el ESP32. La RPi entrega θ_ref absoluto
     #* = dirección del objetivo en el mundo, predicha al instante en que la consigna llega.
     usar_feedforward: bool = False   #? False para validar el PI puro; True mejora el seguimiento
+    #* Modo prueba (04-12-2026): la visión NO manda la plataforma. El detector, el estimador, el
+    #* registro y el tablero siguen corriendo igual —se ve todo— pero la única referencia que se
+    #* envía es la que se da a mano desde el tablero («Referencia de prueba», «Retener aquí»).
+    #* Para qué: probar topes, recorrido y ganancias sin que una detección falsa mande la
+    #* plataforma contra un límite y la deje en MODO_SEGURO. Tampoco se barre en este modo.
+    modo_prueba: bool = False
     retardo_enlace_s: float = 0.001  # USB + UART + intérprete (25 %: 0,5 + 0,16 + ~0,3 ms)
     omega_ff_max: float = 180.0      # [°/s] = ω_max del firmware
     #todo Igualar a los límites de config.h del firmware cuando se midan los recorridos.

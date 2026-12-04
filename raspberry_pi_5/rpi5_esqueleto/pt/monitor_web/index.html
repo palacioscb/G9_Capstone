@@ -624,12 +624,17 @@ function tarjetas() {
 // Un solo lugar arriba para lo que hay que hacer ahora: salir de MODO_SEGURO, habilitar o cortar
 // los motores y fijar el cero. Los botones mandan las mismas órdenes de la tarjeta «Plataforma».
 function causaDe(e) {
+  // El motivo exacto que anunció el ESP32 manda sobre el nombre del bit: el bit de límite se
+  // comparte entre el tope físico y el límite por software, y el texto sí los distingue
+  // («FINAL DE CARRERA pan, tope POSITIVO (theta +59.80 deg)»).
+  if (e.falla_txt) return e.falla_txt;
   if (e.fallas_txt && e.fallas_txt !== "-") return e.fallas_txt;
   const b = (e.bitacora || []);
   return b.length ? b[b.length - 1][3] : "";
 }
 function pintarAviso(e, m) {
   const caja = $("aviso"), hayMando = !!(CFG && CFG.mando);
+  const prueba = !!(e.aj && e.aj.val && e.aj.val.modo_prueba);
   const ver = (id, v, txt) => { const b = $(id); b.hidden = !v; if (txt) b.textContent = txt; };
   const motores = m ? !!m.motores : !!(CFG && CFG.habilitar);
   let s = null, t = "";
@@ -645,7 +650,8 @@ function pintarAviso(e, m) {
     t = `Motores cortados<small>La plataforma no se mueve. Para fijar el cero: centrarla a mano y usar «Fijar cero aquí».</small>`;
   } else if (motores) {
     s = "serious";
-    t = `Motores habilitados<small>La plataforma puede moverse sola.</small>`;
+    t = prueba ? `Modo prueba — la visión no manda<small>La plataforma sólo obedece «Referencia de prueba» y «Retener aquí». Detección y predictor siguen corriendo, y no se barre.</small>`
+               : `Motores habilitados<small>La plataforma puede moverse sola.</small>`;
   }
   if (s === null || (!hayMando && s === "serious")) { caja.hidden = true; return; }
   caja.hidden = false;

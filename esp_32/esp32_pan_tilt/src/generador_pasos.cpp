@@ -106,7 +106,16 @@ void iniciar(uint8_t micropasos) {
       if (c.pinFault < 34) pinMode(c.pinFault, INPUT_PULLUP);  // 34–39 no tienen pull-up interno
       else                 pinMode(c.pinFault, INPUT);
     }
-    if (c.pinFin != PIN_NC) pinMode(c.pinFin, INPUT_PULLUP);   //* topes NC a GND: en reposo LOW
+    //* Un pin por tope, cada uno con su contacto NC contra GND: en reposo LOW.
+    //! Los pines de hoy (23, 33, 4, 32) tienen pull-up interno. La guarda es por si alguien
+    //! mueve un tope a GPIO 34-39: ésos son de sólo entrada y no tienen pull-up, y pedirlo no
+    //! falla ni avisa, así que el pin quedaría flotando. Allá el nivel alto lo da una
+    //! resistencia externa de 10k a 3V3, y se deja INPUT para que se note de dónde sale.
+    const uint8_t topes[2] = {c.pinFinNeg, c.pinFinPos};
+    for (uint8_t k = 0; k < 2; k++) {
+      if (topes[k] == PIN_NC) continue;
+      pinMode(topes[k], topes[k] < 34 ? INPUT_PULLUP : INPUT);
+    }
   }
 
   const uint32_t periodo_us = 1000000UL / F_TICK_HZ;

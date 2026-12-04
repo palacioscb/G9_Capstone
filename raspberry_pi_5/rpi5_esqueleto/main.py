@@ -216,6 +216,12 @@ def lista_de_ajustes(a, P, con_camara):
                   Ajuste("color_azul", "Ganancia de color azul", "Cámara", "float", float(c.ganancias_color[1]),
                          0.5, 4.0, 0.05, "×")]
     L += [
+        Ajuste("modo_prueba", "Modo prueba (la visión no manda)", "Objetivo", "bool", bool(P.lazo.modo_prueba),
+               en_perfil=False,
+               ayuda="La plataforma deja de seguir al objetivo y sólo obedece la referencia que se le dé a mano "
+                     "(«Referencia de prueba», «Retener aquí»). La detección, el predictor y los gráficos siguen "
+                     "funcionando y se ven igual. Sirve para probar topes, recorrido y ganancias sin que una "
+                     "detección falsa mande la plataforma contra un límite. Tampoco se barre en este modo."),
         Ajuste("detector", "Detector", "Objetivo", "opcion", a.detector, opciones=DETECTORES,
                ayuda="rojo = láser; luz = flash; avion = avión por forma; ovni = objeto circular por forma; "
                      "avion_rojo = avión por color; brillo = pico de brillo (original). "
@@ -426,6 +432,10 @@ class AjustesEnVivo:
                 self.ref.reiniciar()                 # otro número de parámetros: el estimador parte de cero
         elif clave == "feedforward":
             P.lazo.usar_feedforward = bool(valor)
+        elif clave == "modo_prueba":
+            #* Sólo deja de mandar: no se toca el detector ni el estimador, para poder mirar la
+            #* detección mientras se mueve la plataforma a mano.
+            P.lazo.modo_prueba = bool(valor)
         elif clave in ("reinicio_informado", "gating_conjunto"):
             setattr(P.prediccion, clave, bool(valor))    #* prediccion.py lo lee en cada cuadro
         elif clave == "t_acel_max_s":
@@ -631,6 +641,9 @@ class MonitorRed:
                 "esp32": tel.nombre_estado if tel else None,
                 "fallas": int(tel.fallas) if tel else 0,
                 "fallas_txt": tel.texto_fallas if tel else "-",
+                #* Motivo exacto que anunció el ESP32 ("FINAL DE CARRERA pan, tope POSITIVO…"):
+                #* los 8 bits de la telemetría no distinguen tope físico de límite por software.
+                "falla_txt": (getattr(self.enl, "ultima_falla", None) or (0, ""))[1] if tel and tel.fallas else "",
                 "esp32_ref": [tel.pan_ref, tel.tilt_ref] if tel else None,
                 "textos": list(getattr(self.enl, "textos", []))[-6:],
                 "bitacora": [[tt - self.t0_ns * 1e-9, getattr(d, "value", str(d)), getattr(h, "value", str(h)), str(causa)]
@@ -847,10 +860,12 @@ def main():
             #* Con los motores cortados, MODO_SEGURO se deja solo cuando la causa desaparece; con
             #* los motores habilitados hace falta "Rearmar" en el tablero (pt/supervisor.py).
             #* Sólo se barre si hay con qué moverse y nadie tomó el mando a mano desde el tablero.
-            puede_barrer = bool(P.barrido.activo and getattr(enl, "puede_mover", False) and manual is None)
+            puede_barrer = bool(P.barrido.activo and getattr(enl, "puede_mover", False)
+                               and manual is None and not P.lazo.modo_prueba)
             estado = sup.paso(t, med.valida, e.confianza, enl.ok(), enl.listo(), enl.en_falla(),
                               rearme_auto=not getattr(enl, "puede_mover", False),
-                              barrido_ok=puede_barrer, barrido_listo=barrido.listo)
+                              barrido_ok=puede_barrer, barrido_listo=barrido.listo,
+                              causa_actuador=(getattr(enl, "ultima_falla", None) or (0, ""))[1])
             if estado != estado_ant:
                 if estado in (Estado.BUSQUEDA, Estado.PERDIDA, Estado.BARRIDO):
                     det.reiniciar()              # la ventana vuelve al cuadro completo
@@ -875,6 +890,10 @@ def main():
                         #* Referencia de prueba del tablero: reemplaza a la del seguimiento (sin ω_ff).
                         consigna = (manual[0], manual[1], 0.0, 0.0)
                         ref.ref_retencion = (manual[0], manual[1])   # al volver, se retiene donde quedó
+                    elif P.lazo.modo_prueba:
+                        #* Modo prueba: se retiene donde está. La referencia sólo cambia con las
+                        #* órdenes del tablero; ninguna detección mueve la plataforma.
+                        consigna = ref.consigna(False, e, pose)
                     elif estado == Estado.BARRIDO:
                         #* Patrón de búsqueda: la referencia la da pt/barrido.py (sin ω_ff, porque
                         #* no se está siguiendo a nadie). Si el objetivo aparece, el supervisor pasa

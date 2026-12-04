@@ -198,6 +198,11 @@ SILENCIO_CONSOLA_S = 1.15
 #* Líneas del firmware que informan ganancias: "#  pan  med=... Kp=3.00 Ki=2.25 ..." (comando p)
 #* y "# pan: Kp=5.000 1/s  Ki=6.250 1/s^2" (comando k).
 _RE_GANANCIAS = re.compile(r"\b(pan|tilt)\b.*?Kp=([0-9.]+)(?:\s*1/s)?\s+Ki=([0-9.]+)")
+#* El firmware anuncia cada falla con "# FALLA 0x10: <motivo>". El motivo dice exactamente qué
+#* pasó ("FINAL DE CARRERA pan, tope POSITIVO (theta +59.80 deg)"), que es lo que los 8 bits de
+#* la telemetría no alcanzan a distinguir: el bit de límite se comparte entre el tope físico y
+#* el límite por software. Se guarda para mostrarlo en el tablero.
+_RE_FALLA = re.compile(r"FALLA\s+0x([0-9A-Fa-f]{2}):\s*(.+)$")
 
 
 class _SinMando:
@@ -299,6 +304,7 @@ class EnlaceTrama:
         self.telemetria = None
         self.t_ult_tel = None                            # time.monotonic() de la última telemetría
         self.textos = collections.deque(maxlen=50)      # líneas '#' del firmware (diagnóstico)
+        self.ultima_falla = None                        # (bits, motivo) de la última falla anunciada
         #* MON-2: últimos 2 min de telemetría a 200 Hz (variables rápidas del lazo interno),
         #* exportables desde el monitor (/telemetria.csv). ~24 000 tuplas, unos 3 MB.
         self.historial_tel = collections.deque(maxlen=200 * 120)
@@ -344,6 +350,9 @@ class EnlaceTrama:
                         m = _RE_GANANCIAS.search(linea)
                         if m:
                             self.ganancias = {**self.ganancias, m.group(1): (float(m.group(2)), float(m.group(3)))}
+                        f = _RE_FALLA.search(linea)
+                        if f:
+                            self.ultima_falla = (int(f.group(1), 16), f.group(2).strip())
                 continue
             if len(buf) < 2:
                 return buf

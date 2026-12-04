@@ -6,6 +6,8 @@ IEE2913 Diseño Eléctrico (Capstone), Grupo 9 · Plataforma pan-tilt de seguimi
 
 **El firmware y la RPi ya están ajustados a este cableado.** Las secciones 3 y 4 muestran la propuesta original (pines distintos, USB, nFAULT, topes y M0..M2) y quedan como referencia para la PCB.
 
+> **04-12-2026.** Un pin por tope, cuatro en total: pan + en GPIO33 y pan − en GPIO23; tilt + en GPIO32 y tilt − en GPIO4. Así el firmware nombra el tope que se pisó en vez de deducirlo por el signo de θ. Los cuatro pines tienen pull-up interno, así que el cableado no lleva componentes. **No usar GPIO 34-39 para un tope**: son de sólo entrada, no tienen pull-up interno y el pin quedaría flotando al abrirse el contacto.
+>
 > **03-12-2026.** Los finales de carrera pasan a GPIO33 (pan) y GPIO32 (tilt), y `USAR_FINES_CARRERA` queda en `true`. La propuesta original los ponía en GPIO13 y GPIO23, pero GPIO13 hoy es nENABLE de pan. GPIO32 y GPIO33 estaban reservados para M0/M1 en la sección 3: la PCB debe dejarlos libres, porque los micropasos los fija el hardware del driver y esos pines no van al ESP32.
 
 | Señal | ESP32 (placa S/V/G) | Otro extremo |
@@ -14,8 +16,8 @@ IEE2913 Diseño Eléctrico (Capstone), Grupo 9 · Plataforma pan-tilt de seguimi
 | nENABLE / STEP / DIR tilt (elevación) | GPIO27 / GPIO26 / GPIO25 (S) | DRV8825 tilt |
 | AS5600 pan SDA / SCL / VCC | GPIO21 (S) / GPIO22 (S) / V del GPIO23 | AS5600 pan (+ GND a una G) |
 | AS5600 tilt SDA / SCL / VCC | GPIO18 (S) / GPIO19 (S) / V del GPIO5 | AS5600 tilt (+ GND a una G) |
-| Finales de carrera pan (cadena NC) | GPIO33 (S) | COM/NC tope− → COM/NC tope+ → G |
-| Finales de carrera tilt (cadena NC) | GPIO32 (S) | COM/NC tope− → COM/NC tope+ → G |
+| Final de carrera pan, tope + / tope − | GPIO33 (S) / GPIO23 (S) | COM y NC de cada tope, contra G |
+| Final de carrera tilt, tope + / tope − | GPIO32 (S) / GPIO4 (S) | ídem. Los cuatro con pull-up interno: sin componentes |
 | UART RX0 (GPIO3) | RX (S) | RPi pin 8 = GPIO14 (TXD) |
 | UART TX0 (GPIO1) | TX (S) | RPi pin 10 = GPIO15 (RXD) |
 | GND | G (fila del GPIO23) | RPi GND: **pin 6** (o 9, 14, 20, 25) |

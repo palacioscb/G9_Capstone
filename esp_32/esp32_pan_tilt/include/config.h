@@ -34,19 +34,36 @@
 //    tilt     AS5600 SDA           18     S     bus I2C 1 ("Wire1")
 //             AS5600 SCL           19     S
 //             AS5600 VCC           (5)    V     sólo alimentación desde la fila V del GPIO5
-//    pan      FIN cadena NC        33     S     los dos topes del eje EN SERIE, contra G
-//    tilt     FIN cadena NC        32     S     ídem
+//    pan      FIN tope positivo    33     S     un pin por tope, contra G
+//             FIN tope negativo    23     S     (sólo la señal: la fila V alimenta el AS5600 de pan)
+//    tilt     FIN tope positivo    32     S
+//             FIN tope negativo     4     S
 //    enlace   RX0 <- TX de la RPi  3      S     pin 8 del header de la RPi (GPIO14, TXD)
 //             TX0 -> RX de la RPi  1      S     pin 10 del header de la RPi (GPIO15, RXD)
 //             GND común            (23)   G     debe ir a un pin GND de la RPi (6, 9, 14...)
 //
 //* Sin cablear por ahora: nFAULT y M0/M1/M2 (micropasos). Por eso USAR_PIN_FAULT = false y
 //* USAR_PINES_MICROPASO = false.
-//* FINALES DE CARRERA (03-12-2026): un pin por EJE, no uno por tope. Los dos topes del eje van
-//* en CADENA NC EN SERIE entre el pin y G:
-//*     GPIO33 ── [COM tope− NC] ── [COM tope+ NC] ── G        (ídem GPIO32 para tilt)
-//* generador_pasos.cpp deja el pin en INPUT_PULLUP, así que en reposo (cadena cerrada) se lee
-//* LOW = "ok" y con cualquier tope pisado se lee HIGH = ACTIVO (ver FIN_CONTACTO_NC).
+//* FINALES DE CARRERA (04-12-2026): UN PIN POR TOPE, cuatro en total. Cada microswitch va solo,
+//* por sus contactos COM y NC, entre su pin y G:
+//*     GPIO33 ──[COM·NC tope + de pan]── G          GPIO23 ──[COM·NC tope − de pan]── G
+//*     GPIO32 ──[COM·NC tope + de tilt]── G         GPIO4  ──[COM·NC tope − de tilt]── G
+//* En reposo (contacto cerrado) el pin se lee LOW = "ok"; con el tope pisado o el cable cortado
+//* se lee HIGH = ACTIVO (ver FIN_CONTACTO_NC).
+//! Los cuatro pines tienen pull-up INTERNO, así que no hace falta ningún componente. No usar
+//! GPIO 34-39 para un tope: son de sólo entrada y NO tienen pull-up interno, pinMode(INPUT_PULLUP)
+//! ahí no falla ni avisa y el pin queda FLOTANDO justo cuando el contacto se abre, que es cuando
+//! hay que detectarlo. Si alguna vez hay que ponerlos ahí, llevan 10 kΩ externos a 3V3 (el
+//! firmware lo recuerda al arrancar).
+//! GPIO23: se usa sólo la fila S. La fila V de ese mismo GPIO alimenta el AS5600 de pan, no tocar.
+//? El pull-up interno son unos 45 kΩ, débil para cables largos. Si aparecen fallas de tope sin
+//? tocar nada, revisar que los cables no corran junto a los del motor y, si hace falta, agregar
+//? 10 kΩ a 3V3 y 100 nF a GND en el pin (opcional aquí, no obligatorio).
+//* Antes (03-12) iban los dos topes de un eje EN SERIE a un solo pin: ahorraba dos GPIO pero el
+//* firmware no podía saber CUÁL se pisó y lo deducía por el signo de θ_med. Con un pin por tope
+//* el mensaje de la falla nombra el tope real, que es lo que se ve en el tablero.
+//! Si el tope que ya está cableado quedó en el extremo NEGATIVO del recorrido, basta con
+//! intercambiar los dos números (pinFinNeg / pinFinPos) en la fila de ese eje, más abajo.
 //! El cable cortado, un terminal flojo o el conector suelto abren la cadena y se leen como
 //! TOPE PISADO: la falla salta sola (fail-safe). Con contactos NO sería al revés: un cable
 //! cortado se vería "todo bien" hasta que el eje choque.
@@ -131,7 +148,8 @@ constexpr float EXTRAPOLACION_MAX_S = 0.050f;
 // ============================================================================
 struct ConfigEje {
   const char* nombre;
-  uint8_t pinStep, pinDir, pinEn, pinFault, pinFin;
+  uint8_t pinStep, pinDir, pinEn, pinFault;
+  uint8_t pinFinNeg, pinFinPos;   //* un pin por tope; PIN_NC = ese tope no está cableado
   uint8_t pinSda, pinScl;
   uint8_t busI2C;            // 0 = Wire, 1 = Wire1
   int8_t  signoMotor;        // +1 / −1: sentido de DIR que hace crecer θ
@@ -152,9 +170,9 @@ struct ConfigEje {
 //* consola los corrigen y los guardan en la memoria del ESP32 (no hace falta recompilar).
 //todo Cuando estén medidos, copiarlos aquí también (los imprime 'p'), para no depender de la memoria.
 constexpr ConfigEje EJES[2] = {
-  //   nombre  STEP DIR EN FAULT FIN  SDA SCL bus  sgnM sgnS  rel   cero   limMin  limMax   Kp    Ki
-  {   "pan",    12, 14, 13, PIN_NC,     33, 21, 22, 0, +1,  +1, 1.0f,   -1,  -60.0f, +60.0f, 3.0f,  2.25f },
-  {   "tilt",   26, 25, 27, PIN_NC,     32, 18, 19, 1, +1,  +1, 1.0f,   -1,  -30.0f, +30.0f, 10.0f, 25.0f },
+  //   nombre  STEP DIR EN FAULT FIN− FIN+ SDA SCL bus  sgnM sgnS  rel   cero   limMin  limMax   Kp    Ki
+  {   "pan",    12, 14, 13, PIN_NC,  23,  33, 21, 22, 0, +1,  +1, 1.0f,   -1,  -60.0f, +60.0f, 3.0f,  2.25f },
+  {   "tilt",   26, 25, 27, PIN_NC,   4,  32, 18, 19, 1, +1,  +1, 1.0f,   -1,  -30.0f, +30.0f, 10.0f, 25.0f },
 };
 constexpr uint8_t EJE_PAN  = 0;
 constexpr uint8_t EJE_TILT = 1;

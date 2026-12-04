@@ -107,10 +107,19 @@ static uint8_t  sinIman[N_EJES] = {0, 0};   // revisiones seguidas con MD = 0
 static uint32_t tReintentoSensorMs[N_EJES] = {0, 0};  // con la falla declarada, se reintenta a 10 Hz
 static uint8_t  finCuenta[N_EJES] = {0, 0}; // ms seguidos con el final de carrera activo
 
-//* Final de carrera activo (NC en serie: pin en ALTO = algún tope abierto o cable cortado).
+//* Final de carrera activo (contacto NC: pin en ALTO = tope pisado o cable cortado).
+static inline bool finActivoPin(uint8_t pin) {
+  return USAR_FINES_CARRERA && pin != PIN_NC && (digitalRead(pin) == (FIN_CONTACTO_NC ? HIGH : LOW));
+}
 static inline bool finActivo(uint8_t e) {
-  return USAR_FINES_CARRERA && EJES[e].pinFin != PIN_NC &&
-         (digitalRead(EJES[e].pinFin) == (FIN_CONTACTO_NC ? HIGH : LOW));
+  return finActivoPin(EJES[e].pinFinNeg) || finActivoPin(EJES[e].pinFinPos);
+}
+//* Cuál de los dos topes está pisado. Con un pin por tope ya no hay que adivinarlo por el
+//* signo de θ_med: el mensaje de la falla nombra el tope real.
+static inline const char* finCual(uint8_t e) {
+  const bool n = finActivoPin(EJES[e].pinFinNeg), p = finActivoPin(EJES[e].pinFinPos);
+  //! Los dos a la vez no es físicamente posible: es un cable cortado o un GND suelto.
+  return (n && p) ? "AMBOS (revisar cableado)" : n ? "NEGATIVO" : p ? "POSITIVO" : "-";
 }
 
 static inline bool faultActivo(uint8_t e) {
@@ -240,7 +249,8 @@ static bool rearmarYHabilitar() {
       return false;
     }
     if (finActivo(e)) {
-      aviso("no se habilita: final de carrera de %s activo (o cable cortado). Alejar el eje a mano.", EJES[e].nombre);
+      aviso("no se habilita: final de carrera de %s, tope %s, activo (o cable cortado). Alejar el eje a mano.",
+            EJES[e].nombre, finCual(e));
       return false;
     }
     const ConfigEje& c = EJES[e];
@@ -318,8 +328,8 @@ static void pasoControl(float dt, uint32_t ahoraUs) {
     //* Final de carrera físico: misma falla de límite (bit compartido), con su propio mensaje.
     finCuenta[e] = finActivo(e) ? (uint8_t)(finCuenta[e] < 255 ? finCuenta[e] + 1 : 255) : 0;
     if (finCuenta[e] >= FIN_ANTIRREBOTE_MS) {
-      declararFalla(bitLimite(e), "FINAL DE CARRERA %s (theta %.2f deg: tope %s)", c.nombre,
-                    ej[e].thetaMed, ej[e].thetaMed >= 0.0f ? "positivo" : "negativo");
+      declararFalla(bitLimite(e), "FINAL DE CARRERA %s, tope %s (theta %.2f deg)", c.nombre,
+                    finCual(e), ej[e].thetaMed);
     }
     //* Pérdida de pasos (ACT-5): lo que dicen los pasos emitidos contra lo que mide el sensor.
     if (fabsf(ej[e].thetaPasos - ej[e].thetaMed) > umbralPerdida(e)) {
@@ -501,7 +511,7 @@ static void imprimirEstado() {
                   EJES[e].nombre, ej[e].thetaMed, ej[e].refEff, ej[e].omegaCmd, ej[e].thetaPasos,
                   sensor[e].raw(), sensor[e].cero(), ctl[e].kp(), ctl[e].ki(),
                   sensor[e].estado(), sensor[e].erroresSeguidos(), pasos::habilitado(e),
-                  !USAR_FINES_CARRERA ? "no_usado" : (finActivo(e) ? "ACTIVO" : "ok"));
+                  !USAR_FINES_CARRERA ? "no_usado" : (finActivo(e) ? finCual(e) : "ok"));
   }
 }
 
@@ -780,6 +790,17 @@ void setup() {
     aviso("AS5600 %s: %s raw=%d theta=%.2f deg status=0x%02X", c.nombre,
                   ok ? "OK" : "SIN RESPUESTA O SIN IMAN", sensor[e].raw(), ej[e].thetaMed, sensor[e].estado());
     if (!ok) declararFalla(bitSensor(e), "sensor %s no inicio", c.nombre);
+  }
+  //! Recordatorio en cada arranque: un tope en GPIO 34-39 depende de una resistencia externa.
+  //! Si falta, el pin flota y el tope se lee al azar; es un fallo silencioso, así que se avisa.
+  for (uint8_t e = 0; e < N_EJES && USAR_FINES_CARRERA; e++) {
+    const uint8_t topes[2] = {EJES[e].pinFinNeg, EJES[e].pinFinPos};
+    for (uint8_t k = 0; k < 2; k++) {
+      if (topes[k] != PIN_NC && topes[k] >= 34) {
+        aviso("OJO: tope %s de %s en GPIO%u (solo entrada, sin pull-up interno): necesita 10k a 3V3",
+              k == 0 ? "negativo" : "positivo", EJES[e].nombre, topes[k]);
+      }
+    }
   }
   aviso("esp32_pan_tilt listo: %lu baudios en UART0%s, control %lu Hz. Drivers DESHABILITADOS.",
         (unsigned long)BAUDIOS, ESCUCHAR_UART2 ? " y UART2 (GPIO16/17)" : "", (unsigned long)F_CONTROL_HZ);

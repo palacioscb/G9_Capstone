@@ -144,7 +144,7 @@ python3 main.py --fuente camara --enlace trama --habilitar --duracion 0 --monito
 | Grupo | Qué se puede cambiar | Efecto en el lazo |
 |---|---|---|
 | Cámara | exposición, ganancia analógica, ganancias de color (rojo, azul) | `set_controls` de Picamera2; la cámara lo toma unos cuadros después. El tablero muestra lo que la cámara informa |
-| Objetivo | detector: `rojo`, `luz`, `avion`, `ovni`, `avion_rojo`, `brillo` | detector y estimador parten de cero y el supervisor vuelve a BÚSQUEDA; la plataforma **retiene** hasta adquirir el objetivo nuevo |
+| Objetivo | **Modo prueba**, y detector: `rojo`, `luz`, `avion`, `ovni`, `avion_rojo`, `brillo` | detector y estimador parten de cero y el supervisor vuelve a BÚSQUEDA; la plataforma **retiene** hasta adquirir el objetivo nuevo |
 | Detector | umbrales del detector activo (en `avion` y `ovni`: polaridad, contraste, parecido exigido, ancho máximo, área mínima, alargamiento, borde, quitar lo delgado, rechazo de saltos) | inmediato, sin interrumpir el seguimiento |
 | Recorte de imagen | zona de trabajo (cuadrilátero) para todos los detectores | inmediato; apagado por defecto (sección 6) |
 | Predicción | λ (0,60 a 0,99), piso del gating, orden del RLS, feedforward ω_ff | λ, gating y ω_ff sin interrupción; cambiar el orden reinicia el estimador |
@@ -216,7 +216,7 @@ python3 main.py        # en la RPi: cámara + ESP32 + tablero (http://g9-cap.loc
 | Grabar experimento | guarda las filas en `registros/exp_<etiqueta>_<fecha>.csv` hasta «Detener»; se baja desde el mismo tablero | — |
 
 - **Aviso arriba del tablero (03-12-2026).** Lo que hay que hacer ahora aparece en una barra sobre las tarjetas, con el botón al lado, para no buscarlo en esta tarjeta:
-  - **MODO_SEGURO o ESP32 en FALLA** (barra roja, con la causa): «Rearmar y habilitar motores» —un clic: rearma el ESP32 y el supervisor y energiza— o «Rearmar sin motores».
+  - **MODO_SEGURO o ESP32 en FALLA** (barra roja, con la causa): «Rearmar y habilitar motores» —un clic: rearma el ESP32 y el supervisor y energiza— o «Rearmar sin motores». La causa es el texto que anunció el firmware, no el nombre del bit: con un tope pisado dice `FINAL DE CARRERA pan, tope POSITIVO (theta +59.80 deg)`, que distingue el tope físico del límite por software. El mismo texto queda en la bitácora.
   - **Motores cortados** (barra amarilla): «Habilitar motores» y «Fijar cero aquí».
   - **Motores habilitados**: queda a la vista «Cortar motores», que no pasa por la ventana de consola.
   - **Recalibrar el cero:** cortar motores → centrar la plataforma a mano → «Fijar cero aquí» (pide confirmación, manda `z` y queda guardado en el ESP32) → «Habilitar motores». Los tres botones están en la misma barra, en ese orden.
@@ -296,6 +296,16 @@ Quita de la vista del **detector** todo lo que está fuera de un cuadrilátero (
 - **Por qué no es un zoom real:** cambiar el recorte o la escala del cuadro rompería la calibración y todo lo que depende de ella.
 - **Con ventana de fondo:** elegir un solo vidrio, sin travesaños ni cortinas, con margen suficiente para que el avión no cruce el límite (en el borde su silueta queda cortada).
 
+## 6a. Modo prueba: la visión no manda (04-12-2026)
+
+Casilla **«Modo prueba (la visión no manda)»**, en el grupo *Objetivo* del tablero.
+
+Con el modo prueba activo, la plataforma **sólo obedece lo que se le da a mano**: «Referencia de prueba + Ir» y «Retener aquí». El detector, el predictor, el registro y los gráficos siguen corriendo y se ven igual —el supervisor sigue pasando por SEGUIMIENTO y PÉRDIDA, así que se puede mirar la detección— pero ninguna detección mueve los motores. Tampoco se barre.
+
+**Para qué:** probar topes, recorrido y ganancias sin que una detección falsa mande la plataforma contra un límite y la deje en MODO_SEGURO. Era el camino real: la falsa detección manda θ_ref al borde del campo, el eje corre al tope y el ESP32 corta.
+
+**Verificado en simulación:** 2800 cuadros con 239 detecciones válidas, el supervisor recorrió BÚSQUEDA → SEGUIMIENTO → PÉRDIDA → BÚSQUEDA, y `pan_ref` se mantuvo en 0,0000° en toda la corrida.
+
 ## 6b. Qué queda guardado y qué no (04-12-2026)
 
 **Por defecto, una corrida no guarda ningún CSV.** Antes cada ejecución de `main.py` dejaba un registro de la corrida completa en `registros/`, aunque fuera una prueba de dos minutos. Ahora los datos se piden:
@@ -317,9 +327,18 @@ Quita de la vista del **detector** todo lo que está fuera de un cuadrilátero (
 **Para qué:** si el objetivo sale del cuadro, antes la plataforma se quedaba quieta mirando donde lo vio por última vez y había que buscarlo a mano. Ahora, entre PÉRDIDA y BÚSQUEDA, recorre su campo por si el objetivo salió del cuadro.
 
 ```
-SEGUIMIENTO ──0,3 s sin detección──► PÉRDIDA ──2 s sin reaparecer──► BARRIDO ──┬─ objetivo ─► SEGUIMIENTO
+SEGUIMIENTO ──0,3 s sin detección──► PÉRDIDA ──3 s sin reaparecer──► BARRIDO ──┬─ objetivo ─► SEGUIMIENTO
                                                                                └─ completo ─► (0°, 0°) y BÚSQUEDA
 ```
+
+**Los dos tiempos no hacen lo mismo**, y conviene no confundirlos al ajustarlos:
+
+| Parámetro | Qué hace la plataforma en esa ventana |
+|---|---|
+| `t_perdida_s` = 0,3 s | **sigue mandando con la predicción del RLS**: es la que cubre las oclusiones cortas |
+| `t_reintento_s` = 3 s | **retiene** la última referencia, quieta, por si el objetivo reaparece donde estaba |
+
+Subir `t_reintento_s` es barato: la plataforma sólo espera más antes de barrer. Subir `t_perdida_s` es otra cosa: la plataforma persigue una predicción cada vez menos confiable. Medido el 17-11 (orden 3, λ = 0,80), a 300 ms de oclusión el error es 0,69° RMS y crece rápido, y EP-4 declara la extrapolación no confiable a los 0,5 s (`t_max_s`). Por eso 0,3 s.
 
 **El recorrido** (`pt/barrido.py`), con los límites de `LazoExterno` menos el margen: izquierda `(−55°, 0°)` → arriba-izquierda `(−55°, +25°)` → arriba-derecha `(+55°, +25°)` → abajo-derecha `(+55°, −25°)` → abajo-izquierda `(−55°, −25°)` → centro `(0°, 0°)`. Son 410° en total: **16 a 17 s a 25 °/s**.
 
@@ -333,7 +352,7 @@ SEGUIMIENTO ──0,3 s sin detección──► PÉRDIDA ──2 s sin reaparece
 
 **Ajustes en vivo** (grupo *Búsqueda* del tablero): activar/desactivar el barrido, `Velocidad del barrido` (2 a 90 °/s; se aplica de inmediato) y `Margen al límite` (0 a 20°; se toma al empezar el barrido siguiente, para no mover los vértices con la plataforma en vuelo).
 
-**Probado en simulación** (`--enlace simulado`, oclusión larga): PÉRDIDA → BARRIDO a los 5,3 s, recorrido de 17,1 s con la referencia entre ±55° en pan y ±25° en tilt, y vuelta al centro; con el objetivo reapareciendo a mitad del barrido, lo encuentra y pasa a SEGUIMIENTO. Falta probarlo con la plataforma real.
+**Probado en simulación** (`--enlace simulado`, oclusión larga): SEGUIMIENTO → PÉRDIDA a los 0,31 s sin detección, 3,01 s reteniendo, BARRIDO, recorrido de 17 s con la referencia entre ±55° en pan y ±25° en tilt, y vuelta al centro antes de BÚSQUEDA; con el objetivo reapareciendo a mitad del barrido, lo encuentra y pasa a SEGUIMIENTO. Falta probarlo con la plataforma real.
 
 ## 8. Trabajo con el repositorio
 

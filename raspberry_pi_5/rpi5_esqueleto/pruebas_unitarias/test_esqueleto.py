@@ -1642,6 +1642,89 @@ def test_main_sin_registro_por_defecto():
 
 
 
+def test_modo_prueba_desde_el_tablero():
+    """El ajuste «Modo prueba» apaga el mando de la visión sin tocar detector ni estimador."""
+    import argparse
+    import importlib
+    from pt.ajustes import Ajustes
+    from pt.control import ReferenciaVisual
+    programa = importlib.import_module("main")
+    Pp = Parametros()
+    a = argparse.Namespace(detector="rojo")
+    dets = programa.crear_detectores(Pp)
+    sup = Supervisor(Pp.supervisor)
+    aj = Ajustes(programa.lista_de_ajustes(a, Pp, con_camara=True))
+    ref = ReferenciaVisual(Pp, Geometria.desde_parametros(Pp))
+    vivo = programa.AjustesEnVivo(aj, a, Pp, None, dets, ref, sup)
+    assert Pp.lazo.modo_prueba is False
+    aj.pedir({"modo_prueba": True})
+    det = vivo.aplicar(dets["rojo"], 1.0)
+    assert Pp.lazo.modo_prueba is True
+    assert det is dets["rojo"] and a.detector == "rojo"      # no cambia el objetivo
+    aj.pedir({"modo_prueba": False})
+    vivo.aplicar(det, 2.0)
+    assert Pp.lazo.modo_prueba is False
+
+
+def test_la_causa_del_esp32_queda_en_la_bitacora():
+    """Con un tope pisado, el tablero debe poder decir CUÁL: el bit de falla no distingue el
+    tope físico del límite por software, el texto del firmware sí."""
+    s = Supervisor(P.supervisor)
+    t = 0.0
+    s.paso(t, False, 0.0)
+    motivo = "FINAL DE CARRERA pan, tope POSITIVO (theta +59.80 deg)"
+    s.paso(t + 0.1, False, 0.0, falla_actuador=True, causa_actuador=motivo)
+    assert s.estado == Estado.MODO_SEGURO
+    assert s.falla == f"ESP32: {motivo}"
+    assert s.bitacora[-1][3] == f"ESP32: {motivo}"
+    #* Sin texto (firmware viejo o mensaje perdido) se mantiene el mensaje genérico.
+    s2 = Supervisor(P.supervisor)
+    s2.paso(0.0, False, 0.0)
+    s2.paso(0.1, False, 0.0, falla_actuador=True)
+    assert s2.falla == "falla reportada por el ESP32"
+
+
+def test_falla_del_esp32_se_lee_del_texto():
+    """pt/enlace.py reconoce la línea «FALLA 0x..: motivo» que anuncia el firmware."""
+    from pt.enlace import _RE_FALLA
+    m = _RE_FALLA.search("# FALLA 0x10: FINAL DE CARRERA pan, tope POSITIVO (theta +59.80 deg)")
+    assert m and int(m.group(1), 16) == 0x10
+    assert m.group(2) == "FINAL DE CARRERA pan, tope POSITIVO (theta +59.80 deg)"
+    assert _RE_FALLA.search("# estado=LAZO fallas=0x00 (-)") is None
+
+
+def test_cadena_de_estados_al_perder_el_objetivo():
+    """BÚSQUEDA -> SEGUIMIENTO -> PÉRDIDA (3 s) -> BARRIDO -> BÚSQUEDA, con los tiempos vigentes."""
+    ps = P.supervisor
+    assert (ps.t_perdida_s, ps.t_reintento_s) == (0.3, 3.0)
+    s = Supervisor(ps)
+    t, dt = 0.0, 1 / 80.0
+    s.paso(t, False, 0.0)
+    assert s.estado == Estado.BUSQUEDA
+    for _ in range(ps.n_adquisicion):
+        t += dt
+        s.paso(t, True, 1.0)
+    assert s.estado == Estado.SEGUIMIENTO
+    t_ult_valida = t
+    #* Oclusión: el predictor manda mientras dura SEGUIMIENTO, y se pasa a PÉRDIDA a los 0,3 s.
+    while s.estado == Estado.SEGUIMIENTO and t - t_ult_valida < 1.0:
+        t += dt
+        s.paso(t, False, 1.0)                     # confianza alta: manda t_perdida_s
+    assert s.estado == Estado.PERDIDA
+    assert abs((t - t_ult_valida) - ps.t_perdida_s) < 2 * dt
+    t_perdida = t
+    #* En PÉRDIDA aguanta t_reintento_s por si reaparece donde estaba.
+    while s.estado == Estado.PERDIDA and t - t_perdida < 10.0:
+        t += dt
+        s.paso(t, False, 0.0, barrido_ok=True)
+    assert s.estado == Estado.BARRIDO
+    assert abs((t - t_perdida) - ps.t_reintento_s) < 2 * dt
+    #* Barrido completo sin encontrarlo -> de vuelta al centro y a BÚSQUEDA.
+    s.paso(t + dt, False, 0.0, barrido_ok=True, barrido_listo=True)
+    assert s.estado == Estado.BUSQUEDA
+
+
+
 if __name__ == "__main__":
     fallas = 0
     for nombre, f in list(globals().items()):

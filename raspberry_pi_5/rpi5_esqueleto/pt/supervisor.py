@@ -82,14 +82,17 @@ class Supervisor:
 
     # ------------------------------------------------------------------
     def paso(self, t, det_valida, confianza, enlace_ok=True, homing_ok=True, falla_actuador=False,
-             rearme_auto=False, barrido_ok=False, barrido_listo=False):
+             rearme_auto=False, barrido_ok=False, barrido_listo=False, causa_actuador=""):
         """Una evaluación. t [s]; det_valida: bool; confianza: EP-5 en [0,1].
         homing_ok: el ESP32 entrega posición absoluta válida (AS5600 con telemetría).
         falla_actuador: el ESP32 reporta FALLA (supervisor local, CS-9).
         rearme_auto: se permite salir solo de MODO_SEGURO (motores cortados).
         barrido_ok: se puede barrer ahora (barrido activo, motores habilitados, sin referencia
         manual del tablero). Con False, PÉRDIDA pasa directo a BÚSQUEDA, como antes del 03-12.
-        barrido_listo: el barrido terminó su recorrido (pt/barrido.py)."""
+        barrido_listo: el barrido terminó su recorrido (pt/barrido.py).
+        causa_actuador: motivo exacto que anunció el ESP32 ("FINAL DE CARRERA pan, tope
+        POSITIVO (theta +59.80 deg)"). Queda en la bitácora, que es lo que se ve en el tablero:
+        el bit de falla no distingue el tope físico del límite por software."""
         ps = self.ps
         if self.estado == Estado.MODO_SEGURO and rearme_auto and enlace_ok and not falla_actuador:
             if self._t_sano is None:
@@ -118,7 +121,7 @@ class Supervisor:
             self._ir(t, Estado.MODO_SEGURO, self.falla)
             return self.estado
         if falla_actuador and self.estado not in (Estado.MODO_SEGURO, Estado.DETENIDO):
-            self.falla = "falla reportada por el ESP32"
+            self.falla = f"ESP32: {causa_actuador}" if causa_actuador else "falla reportada por el ESP32"
             self._ir(t, Estado.MODO_SEGURO, self.falla)
             return self.estado
 

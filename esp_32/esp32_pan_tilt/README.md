@@ -31,22 +31,34 @@ Placa de expansión con S/V/G por GPIO. Todo está en `include/config.h`.
 | STEP | GPIO12 (S) | GPIO26 (S) | GPIO12 es pin de arranque: **no** ponerle pull-up |
 | DIR | GPIO14 (S) | GPIO25 (S) | |
 | AS5600 SDA / SCL | GPIO21 / GPIO22 (bus 0) | GPIO18 / GPIO19 (bus 1) | |
-| Finales de carrera (cadena NC) | GPIO33 (S) | GPIO32 (S) | los **dos** topes del eje en serie, contra G |
+| Final de carrera, tope **positivo** | GPIO33 (S) | GPIO32 (S) | contacto COM·NC contra G |
+| Final de carrera, tope **negativo** | GPIO23 (S) | GPIO4 (S) | contacto COM·NC contra G |
 | AS5600 VCC | fila V del GPIO23 | fila V del GPIO5 | **debe ser 3,3 V**: medir V–G (puente de la placa) |
 | Enlace con la RPi | RX0 (GPIO3) ← pin 8 RPi · TX0 (GPIO1) → pin 10 RPi · G → GND RPi | | también escucha en GPIO16 (RX2) / GPIO17 (TX2) |
 
 - **Sin cablear todavía:** nFAULT y M0/M1/M2. El firmware no los lee (`USAR_PIN_FAULT` y `USAR_PINES_MICROPASO` en `false`).
-- **Finales de carrera (03-12-2026):** un pin por **eje**, no uno por tope. Los dos topes de un eje van en **cadena NC en serie** entre el pin y G:
+- **Finales de carrera (04-12-2026):** **un pin por tope**, cuatro en total. Cada microswitch va solo, por COM y NC, entre su pin y G:
 
   ```
-  GPIO33 ──[COM·NC tope −]──[COM·NC tope +]── G        (GPIO32 para tilt)
+  GPIO33 ──[COM·NC tope + pan ]── G       GPIO23 ──[COM·NC tope − pan ]── G
+  GPIO32 ──[COM·NC tope + tilt]── G       GPIO4  ──[COM·NC tope − tilt]── G
   ```
+
+  - Los cuatro pines tienen **pull-up interno**: no hace falta ningún componente.
+  - De **GPIO23 se usa sólo la fila S**. La fila V de ese mismo GPIO alimenta el AS5600 de pan: no tocarla.
+  - **No usar GPIO 34-39 para un tope.** Son de sólo entrada y no tienen pull-up interno; `pinMode(INPUT_PULLUP)` ahí no falla ni avisa, y el pin queda flotando justo cuando el contacto se abre. Si alguna vez hay que ponerlos ahí, llevan 10 kΩ externos a 3V3 y el firmware lo recuerda al arrancar.
+  - El pull-up interno son ~45 kΩ, débil para cables largos: si los topes quedan lejos, mantener sus cables separados de los del motor. Con fallas de tope sin tocar nada, 10 kΩ a 3V3 y 100 nF a GND en el pin lo resuelven (opcional).
+
+  - Hasta el 03-12 los dos topes de un eje iban en serie a un solo pin: ahorraba dos GPIO, pero el firmware no sabía **cuál** se pisó y lo deducía por el signo de θ_med. Con un pin por tope, el mensaje de la falla nombra el tope real, que es lo que llega al tablero.
+  - Si el tope que ya está cableado quedó en el extremo **negativo**, basta con intercambiar los dos números (`pinFinNeg` / `pinFinPos`) en la fila de ese eje en `config.h`.
+  - Que los **dos** topes de un eje den activos a la vez no es físicamente posible: el firmware lo informa como `AMBOS (revisar cableado)`, y casi siempre es un GND suelto o un cable cortado.
 
   - Cada microswitch tiene tres terminales: **COM**, **NO** (abierto en reposo) y **NC** (cerrado en reposo). Se usan sólo COM y NC; el NO se aísla y queda sin conectar. Que sobre un cable es lo normal.
   - Los colores no son estándar: identificar con el multímetro en continuidad. Sin pisar el tope, el par que pita es **COM + NC**; al pisar la palanca ese par se abre y pita el otro (**COM + NO**). El cable que aparece en los dos pares es **COM**.
   - El pin queda en `INPUT_PULLUP` (`generador_pasos.cpp`): en reposo, con la cadena cerrada, se lee **LOW = ok**; al pisar cualquier tope **o si se corta un cable**, se lee **HIGH = ACTIVO** y el eje se deshabilita. Es a prueba de fallas: con contactos NO, un cable cortado se vería "todo bien" hasta el choque.
-  - Antirrebote de 3 ms (`FIN_ANTIRREBOTE_MS`) más 1 ms de reacción del lazo. Qué tope se pisó lo deduce el firmware por el signo de θ_med.
-  - `p` muestra `fin=ok` / `fin=ACTIVO` por eje. Con el tope pisado, `e 1` no habilita y lo dice: hay que alejar el eje **a mano**, con los motores cortados.
+  - Antirrebote de 3 ms (`FIN_ANTIRREBOTE_MS`) más 1 ms de reacción del lazo.
+  - El mensaje de la falla sale por la consola y por el enlace: `FALLA 0x10: FINAL DE CARRERA pan, tope POSITIVO (theta +59.80 deg)`. La RPi lo reconoce (`pt/enlace.py`) y el tablero lo muestra en la barra de aviso y en la bitácora: el bit de falla no distingue el tope físico del límite por software, el texto sí.
+  - `p` muestra `fin=ok`, `fin=POSITIVO`, `fin=NEGATIVO` o `fin=AMBOS…` por eje. Con el tope pisado, `e 1` no habilita y lo dice: hay que alejar el eje **a mano**, con los motores cortados.
   - El corte de ENABLE por hardware desde los topes (decisión del 07-09, EA-5) sigue pendiente: hoy la protección es por software.
 - **Micropasos:**
   - Los fija el hardware del driver. Con M0..M2 sueltos, el DRV8825 trabaja en paso completo (1,8°). Para 1/16, llevar M2 a 3V3.
