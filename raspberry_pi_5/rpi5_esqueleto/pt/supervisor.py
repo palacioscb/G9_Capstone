@@ -5,6 +5,13 @@ Estados según D19 (siete). En esta etapa se implementan las transiciones de
 visión (BÚSQUEDA <-> SEGUIMIENTO <-> PÉRDIDA) y la entrada a MODO_SEGURO por
 enlace caído. HOMING se omite mientras no haya finales de carrera ni AS5600.
 
+BARRIDO (03-12-2026), entre PÉRDIDA y BÚSQUEDA: si el objetivo no reaparece, en vez de quedarse
+esperando quieta, la plataforma recorre su campo de recorrido por si el objetivo salió del
+cuadro (el patrón está en pt/barrido.py). Si aparece, SEGUIMIENTO; si el recorrido termina sin
+encontrarlo, la plataforma queda en (0°, 0°) y el supervisor pasa a BÚSQUEDA, donde no se mueve
+sola. Sólo se entra al barrido si hay con qué moverse (`barrido_ok`): sin motores habilitados,
+PÉRDIDA pasa directo a BÚSQUEDA, como antes.
+
 Salida de MODO_SEGURO (19-11-2026), sin volver a ejecutar main.py:
   - rearmar(): rearme MANUAL desde el tablero (D21). Vuelve a INICIALIZACIÓN y repite el
     arranque; si la causa sigue presente, paso() entra de nuevo a MODO_SEGURO y dice por qué.
@@ -22,6 +29,7 @@ class Estado(str, Enum):
     INICIALIZACION = "INICIALIZACION"
     HOMING = "HOMING"
     BUSQUEDA = "BUSQUEDA"
+    BARRIDO = "BARRIDO"
     SEGUIMIENTO = "SEGUIMIENTO"
     PERDIDA = "PERDIDA"
     MODO_SEGURO = "MODO_SEGURO"
@@ -65,20 +73,23 @@ class Supervisor:
         return True
 
     def reiniciar_busqueda(self, t, causa):
-        """Vuelve a BÚSQUEDA desde SEGUIMIENTO o PÉRDIDA y exige adquirir de nuevo.
+        """Vuelve a BÚSQUEDA desde SEGUIMIENTO, PÉRDIDA o BARRIDO y exige adquirir de nuevo.
         Se usa al cambiar de objetivo desde el tablero: lo que se venía siguiendo ya no vale."""
         self.validos_seguidos = 0
         self.t_ult_valida = None
-        if self.estado in (Estado.SEGUIMIENTO, Estado.PERDIDA):
+        if self.estado in (Estado.SEGUIMIENTO, Estado.PERDIDA, Estado.BARRIDO):
             self._ir(t, Estado.BUSQUEDA, causa)
 
     # ------------------------------------------------------------------
     def paso(self, t, det_valida, confianza, enlace_ok=True, homing_ok=True, falla_actuador=False,
-             rearme_auto=False):
+             rearme_auto=False, barrido_ok=False, barrido_listo=False):
         """Una evaluación. t [s]; det_valida: bool; confianza: EP-5 en [0,1].
         homing_ok: el ESP32 entrega posición absoluta válida (AS5600 con telemetría).
         falla_actuador: el ESP32 reporta FALLA (supervisor local, CS-9).
-        rearme_auto: se permite salir solo de MODO_SEGURO (motores cortados)."""
+        rearme_auto: se permite salir solo de MODO_SEGURO (motores cortados).
+        barrido_ok: se puede barrer ahora (barrido activo, motores habilitados, sin referencia
+        manual del tablero). Con False, PÉRDIDA pasa directo a BÚSQUEDA, como antes del 03-12.
+        barrido_listo: el barrido terminó su recorrido (pt/barrido.py)."""
         ps = self.ps
         if self.estado == Estado.MODO_SEGURO and rearme_auto and enlace_ok and not falla_actuador:
             if self._t_sano is None:
@@ -132,5 +143,18 @@ class Supervisor:
             if self.validos_seguidos >= ps.n_adquisicion:
                 self._ir(t, Estado.SEGUIMIENTO, "reaparición validada")
             elif t - self.t_entrada > ps.t_reintento_s:
-                self._ir(t, Estado.BUSQUEDA, "sin reaparición")
+                #* Antes de rendirse, recorrer el campo por si el objetivo salió del cuadro.
+                if barrido_ok:
+                    self._ir(t, Estado.BARRIDO, "sin reaparición: se barre el campo")
+                else:
+                    self._ir(t, Estado.BUSQUEDA, "sin reaparición")
+        elif e == Estado.BARRIDO:
+            #* Encontrarlo manda: el barrido se abandona donde iba.
+            if self.validos_seguidos >= ps.n_adquisicion:
+                self._ir(t, Estado.SEGUIMIENTO, f"objetivo encontrado en el barrido ({ps.n_adquisicion} cuadros)")
+            elif barrido_listo:
+                self._ir(t, Estado.BUSQUEDA, "barrido completo sin objetivo: de vuelta al centro")
+            elif not barrido_ok:
+                #! Se cortaron los motores (o el tablero tomó el mando) en pleno barrido.
+                self._ir(t, Estado.BUSQUEDA, "barrido interrumpido")
         return self.estado

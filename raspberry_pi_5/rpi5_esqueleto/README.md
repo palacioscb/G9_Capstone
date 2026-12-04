@@ -21,7 +21,8 @@ El mismo código corre en el PC con una cámara simulada y un ESP32 simulado, en
 | `pt/control.py` | CS-2 | `ReferenciaVisual`: θ_ref y ω_ff a partir de la estimación; retención fuera de SEGUIMIENTO |
 | `pt/enlace.py` | CS-3 | `EnlaceTrama` (ESP32 real, telemetría en un hilo), `EnlaceSimulado` (planta de pid_t_2 y el mismo PI) y `EnlaceNulo` |
 | `pt/modelo_eje.py` | Modelo | Planta de pid_t_2, réplica exacta del PI del firmware, polos, Routh, métricas y ajuste de ζ |
-| `pt/supervisor.py` | SE-2 / SE-3 | BÚSQUEDA ⇄ SEGUIMIENTO ⇄ PÉRDIDA; MODO_SEGURO por enlace caído o falla del ESP32; HOMING por AS5600 |
+| `pt/supervisor.py` | SE-2 / SE-3 | BÚSQUEDA ⇄ SEGUIMIENTO ⇄ PÉRDIDA ⇄ **BARRIDO**; MODO_SEGURO por enlace caído o falla del ESP32; HOMING por AS5600 |
+| `pt/barrido.py` | CS-5 / SE-2 | Patrón de búsqueda del estado BARRIDO: recorre el campo y vuelve a (0°, 0°) |
 | `pt/registro.py` | MR-2 / CTL-7 | CSV por cuadro: pose, objetivo, consigna, telemetría y error de centrado |
 | `pt/monitor_red.py` | MON-1 / MON-2 | Servidor web del tablero en un hilo aparte: flujo en vivo, exportación CSV y `POST /ajustes` (ajustes en vivo) |
 | `pt/recorte.py` | PI-2 | Recorte de la zona de trabajo (cuadrilátero elegido en el tablero): lo de afuera no lo ve el detector. Opcional y apagado por defecto (sección 6) |
@@ -117,6 +118,10 @@ python3 main.py --fuente camara --enlace trama --duracion 0 --monitor
   - modo de operación (supervisor y ESP32);
   - la imagen con el objeto y la consigna superpuestos.
 - **Dinámica (MON-2):** cada refresco (20 por segundo) trae **todos** los cuadros nuevos, así que los gráficos tienen los 80 Hz completos. Tienen cursor sincronizado, ventana de 5 a 60 s y pausa.
+- **Video (03-12-2026):** la imagen va por un flujo MJPEG (`/video.mjpg`), a **20 cuadros/s** por defecto. Antes se pedía un cuadro a la vez con `fetch` a 5 Hz, y **cada cuadro abría su propia conexión TCP** (el servidor respondía en HTTP/1.0 y cerraba): por eso el seguimiento se veía cortado. Ahora es una sola conexión y el servidor empuja cada cuadro apenas el lazo lo publica; el resto del tablero viaja por la misma conexión reutilizada (HTTP/1.1).
+  - `--monitor-imagen-hz` (20 por defecto, 0 = sin imagen) y `--monitor-imagen-calidad` (55; menos = menos red). A 640×480 y calidad 55, 20 cuadros/s son unos **4 Mbit/s**: si el hotspot no da abasto, bajar primero la calidad y después los cuadros por segundo.
+  - Si el navegador no muestra MJPEG, el tablero vuelve solo al modo anterior a los 3 s y lo avisa por la consola del navegador.
+  - Con la pestaña oculta el flujo se corta, para no gastar los datos del celular.
 - **Exportar (MON-2):**
   - `/historial.csv`: últimos 120 s, una fila por cuadro;
   - `/telemetria.csv`: θ_med, θ_ref y ω_cmd del ESP32 a 200 Hz;
@@ -210,6 +215,11 @@ python3 main.py        # en la RPi: cámara + ESP32 + tablero (http://g9-cap.loc
 | Fijar cero aquí | corta los motores y ejecuta `z`; queda guardado en el ESP32 | consola |
 | Grabar experimento | guarda las filas en `registros/exp_<etiqueta>_<fecha>.csv` hasta «Detener»; se baja desde el mismo tablero | — |
 
+- **Aviso arriba del tablero (03-12-2026).** Lo que hay que hacer ahora aparece en una barra sobre las tarjetas, con el botón al lado, para no buscarlo en esta tarjeta:
+  - **MODO_SEGURO o ESP32 en FALLA** (barra roja, con la causa): «Rearmar y habilitar motores» —un clic: rearma el ESP32 y el supervisor y energiza— o «Rearmar sin motores».
+  - **Motores cortados** (barra amarilla): «Habilitar motores» y «Fijar cero aquí».
+  - **Motores habilitados**: queda a la vista «Cortar motores», que no pasa por la ventana de consola.
+  - **Recalibrar el cero:** cortar motores → centrar la plataforma a mano → «Fijar cero aquí» (pide confirmación, manda `z` y queda guardado en el ESP32) → «Habilitar motores». Los tres botones están en la misma barra, en ese orden.
 - **Ventana de consola.** El firmware ignora su consola de texto mientras el enlace binario está activo (1 s desde la última trama). Para esos comandos la RPi calla 1,15 s, escribe la línea, espera la respuesta y retoma; el ESP32 queda reteniendo mientras tanto. La respuesta aparece en «Mensajes del ESP32». El firmware no se modificó.
 - **MODO_SEGURO sin reiniciar.** Con los motores cortados se sale solo cuando el enlace lleva 1 s sano (por ejemplo, al encender o reiniciar el ESP32). Con los motores habilitados hace falta «Rearmar» (o «Habilitar motores»); si la causa sigue presente, vuelve a MODO_SEGURO y la bitácora dice por qué.
 - **Registro.** El CSV trae además `kp_pan`, `ki_pan`, `kp_tilt`, `ki_tilt`, `manual` y `experimento`.
@@ -286,7 +296,30 @@ Quita de la vista del **detector** todo lo que está fuera de un cuadrilátero (
 - **Por qué no es un zoom real:** cambiar el recorte o la escala del cuadro rompería la calibración y todo lo que depende de ella.
 - **Con ventana de fondo:** elegir un solo vidrio, sin travesaños ni cortinas, con margen suficiente para que el avión no cruce el límite (en el borde su silueta queda cortada).
 
-## 7. Trabajo con el repositorio
+## 7. Barrido de búsqueda: el estado BARRIDO (03-12-2026)
+
+**Para qué:** si el objetivo sale del cuadro, antes la plataforma se quedaba quieta mirando donde lo vio por última vez y había que buscarlo a mano. Ahora, entre PÉRDIDA y BÚSQUEDA, recorre su campo por si el objetivo salió del cuadro.
+
+```
+SEGUIMIENTO ──0,3 s sin detección──► PÉRDIDA ──2 s sin reaparecer──► BARRIDO ──┬─ objetivo ─► SEGUIMIENTO
+                                                                               └─ completo ─► (0°, 0°) y BÚSQUEDA
+```
+
+**El recorrido** (`pt/barrido.py`), con los límites de `LazoExterno` menos el margen: izquierda `(−55°, 0°)` → arriba-izquierda `(−55°, +25°)` → arriba-derecha `(+55°, +25°)` → abajo-derecha `(+55°, −25°)` → abajo-izquierda `(−55°, −25°)` → centro `(0°, 0°)`. Son 410° en total: **16 a 17 s a 25 °/s**.
+
+- **La referencia es una rampa, no un salto.** Avanza por cada segmento a `vel_deg_s`. Si saltara de vértice en vértice, el eje correría a ω_max (180 °/s) y el objetivo pasaría en dos o tres cuadros, movido.
+- **Espera en cada vértice** a que la plataforma llegue (`tol_deg`, con un plazo de `espera_max_s`): el PI va atrasado (con Kp = 3 y 25 °/s, unos 8°), así que sin la espera se cortarían las esquinas.
+- **Los vértices quedan `margen_deg` (5°) adentro de los límites.** Medido en simulación, la plataforma se pasa hasta 1,9° del vértice de tilt; el firmware declara falla de límite recién a 5° del límite (`MARGEN_LIMITE_DEG`), así que el margen absorbe el sobrepaso.
+- **Sólo barre si puede moverse:** barrido activo, motores habilitados y sin referencia manual del tablero. Si no, PÉRDIDA pasa directo a BÚSQUEDA, como antes. Si cortan los motores a mitad de camino, el barrido se interrumpe y queda en BÚSQUEDA.
+- **En BÚSQUEDA no se mueve sola:** el barrido es una pasada, no un ciclo. Para que vuelva a barrer tiene que haber adquirido y perdido el objetivo otra vez.
+- **Tope de duración** (`max_s`, 60 s): si un eje no sigue la referencia, el barrido termina igual y vuelve al centro.
+- El tablero muestra el tramo en curso: `Supervisor: BARRIDO (3/6)`.
+
+**Ajustes en vivo** (grupo *Búsqueda* del tablero): activar/desactivar el barrido, `Velocidad del barrido` (2 a 90 °/s; se aplica de inmediato) y `Margen al límite` (0 a 20°; se toma al empezar el barrido siguiente, para no mover los vértices con la plataforma en vuelo).
+
+**Probado en simulación** (`--enlace simulado`, oclusión larga): PÉRDIDA → BARRIDO a los 5,3 s, recorrido de 17,1 s con la referencia entre ±55° en pan y ±25° en tilt, y vuelta al centro; con el objetivo reapareciendo a mitad del barrido, lo encuentra y pasa a SEGUIMIENTO. Falta probarlo con la plataforma real.
+
+## 8. Trabajo con el repositorio
 
 - Los cambios de código se suben **desde el PC**. La RPi sólo hace `git pull`: no tiene permiso de escritura en `palacioscb/G9_Capstone` y GitHub no acepta contraseña, sólo token.
 - Lo que genera la RPi (perfiles, datos de medición) se trae al PC con `scp` y se sube desde ahí:
@@ -328,5 +361,6 @@ Quita de la vista del **detector** todo lo que está fuera de un cuadrilátero (
 - Medir ζ (b) con `respuesta_escalon.py` y fijar las ganancias definitivas. El techo de estabilidad de pan depende de b: con ζ = 0,02 es Kp < 5,7.
 - Calibrar f_px y las ganancias de color con el láser real. Medir el ruido de centroide y re-sintonizar λ.
 - Aprender las vistas del avión real y ajustar el detector por forma a contraluz, con la ventana de fondo (sección 5). Pendiente de medir: distancia máxima útil, hojas y objetos detrás del avión, y el recorte con la cámara real.
-- Patrón de búsqueda en BÚSQUEDA; finales de carrera; corrección de distorsión.
+- Probar el barrido (sección 7) con la plataforma real y ajustar la velocidad con el objetivo del día.
+- Corrección de distorsión.
 - La sección 5.1 del informe supone 30 fps; ahora son 80.

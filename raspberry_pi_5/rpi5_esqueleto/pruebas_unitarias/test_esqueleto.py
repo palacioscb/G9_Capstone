@@ -1431,6 +1431,176 @@ def test_ajuste_modo_local_avion_rojo_desde_el_tablero():
     assert Pp.deteccion_roja.modo == "absoluto"                 # el láser no se toca
 
 
+# ---------------------------------------------------------------------------
+# BARRIDO: patrón de búsqueda entre PÉRDIDA y BÚSQUEDA (pt/barrido.py, 03-12-2026)
+# ---------------------------------------------------------------------------
+def _barrido(**cambios):
+    from pt.barrido import Barrido
+    pb = Parametros().barrido
+    for k, v in cambios.items():
+        setattr(pb, k, v)
+    return Barrido(pb, P.lazo.lim_pan_deg, P.lazo.lim_tilt_deg)
+
+
+def _correr_barrido(b, pose0=(0.0, 0.0), sigue=True, dt=1 / 80.0, t_max=200.0):
+    """Recorre el barrido completo. `sigue`: la plataforma alcanza la referencia (caso ideal)."""
+    t, pose, refs = 0.0, pose0, []
+    b.iniciar(t, pose)
+    while not b.listo and t < t_max:
+        t += dt
+        r = b.paso(t, pose)
+        refs.append(r)
+        if sigue:
+            pose = r
+    return t, refs
+
+
+def test_barrido_vertices_en_el_orden_pedido():
+    b = _barrido()
+    v = b.vertices()
+    assert v == [(-55.0, 0.0), (-55.0, 25.0), (55.0, 25.0), (55.0, -25.0), (-55.0, -25.0), (0.0, 0.0)]
+    #! Los vértices quedan el margen adentro de los límites: el firmware falla a 5° del límite.
+    assert all(P.lazo.lim_pan_deg[0] < p < P.lazo.lim_pan_deg[1] for p, _ in v)
+    assert all(P.lazo.lim_tilt_deg[0] < q < P.lazo.lim_tilt_deg[1] for _, q in v)
+
+
+def test_barrido_margen_cambia_el_campo():
+    b = _barrido(margen_deg=10.0)
+    assert b.vertices()[0] == (-50.0, 0.0) and b.vertices()[1] == (-50.0, 20.0)
+    #* Eje con menos recorrido que dos márgenes (tilt: 60° de recorrido, margen 40): ese eje no
+    #* se mueve, en vez de invertir los límites. Pan (120°) sigue barriendo.
+    v = _barrido(margen_deg=40.0).vertices()
+    assert v[0] == (-20.0, 0.0) and v[1] == (-20.0, 0.0) and v[2] == (20.0, 0.0)
+
+
+def test_barrido_completo_vuelve_al_centro():
+    b = _barrido()
+    t, refs = _correr_barrido(b)
+    assert b.listo and b.ref == (0.0, 0.0)
+    assert refs[-1] == (0.0, 0.0)
+    #* Perímetro + vuelta al centro = 410°; a 25 °/s son ~16,4 s.
+    assert abs(b.estado()["recorrido_deg"] - 410.4) < 1.0
+    assert 15.0 < t < 18.0
+
+
+def test_barrido_es_una_rampa_sin_saltos():
+    """La referencia avanza a velocidad constante: si saltara de vértice en vértice, el eje
+    correría a ω_max y el objetivo pasaría en pocos cuadros, con la imagen movida."""
+    b = _barrido(vel_deg_s=25.0)
+    dt = 1 / 80.0
+    _, refs = _correr_barrido(b, dt=dt)
+    paso_max = 25.0 * dt * 1.001
+    for (p0, t0), (p1, t1) in zip(refs, refs[1:]):
+        assert math.hypot(p1 - p0, t1 - t0) <= paso_max
+
+
+def test_barrido_no_salta_tras_una_pausa_larga():
+    """Una pausa del lazo (consola del ESP32, descarga de CSV) no debe mover la referencia
+    de golpe: el paso de tiempo está acotado."""
+    b = _barrido()
+    b.iniciar(0.0, (0.0, 0.0))
+    r0 = b.paso(0.01, (0.0, 0.0))
+    r1 = b.paso(3.0, (0.0, 0.0))                      # 3 s sin pasar por aquí
+    assert math.hypot(r1[0] - r0[0], r1[1] - r0[1]) <= 25.0 * 0.1 + 1e-6
+
+
+def test_barrido_espera_al_eje_y_no_se_cuelga():
+    """Si la plataforma no llega al vértice (eje trabado o motores cortados), se espera a lo
+    más espera_max_s por vértice y el barrido termina igual por el tope de duración."""
+    b = _barrido(espera_max_s=0.5, max_s=30.0)
+    t, _ = _correr_barrido(b, sigue=False)            # la pose nunca se mueve del centro
+    assert b.listo and b.ref == (0.0, 0.0) and t <= 30.5
+
+
+def test_supervisor_perdida_entra_al_barrido():
+    s = Supervisor(P.supervisor)
+    t = 0.0
+    s.paso(t, False, 0.0)
+    for _ in range(P.supervisor.n_adquisicion):
+        t += 0.0125
+        s.paso(t, True, 1.0)
+    assert s.estado == Estado.SEGUIMIENTO
+    while s.estado != Estado.PERDIDA:
+        t += 0.0125
+        s.paso(t, False, 0.5)
+    t += P.supervisor.t_reintento_s + 0.1
+    s.paso(t, False, 0.0, barrido_ok=True)
+    assert s.estado == Estado.BARRIDO
+    #* Encontrarlo manda: el barrido se abandona donde iba.
+    for _ in range(P.supervisor.n_adquisicion):
+        t += 0.0125
+        s.paso(t, True, 1.0, barrido_ok=True)
+    assert s.estado == Estado.SEGUIMIENTO
+
+
+def test_supervisor_sin_barrido_se_comporta_como_antes():
+    """Con los motores cortados (o el barrido apagado en el tablero), PÉRDIDA pasa directo a
+    BÚSQUEDA, igual que antes del 03-12."""
+    s = Supervisor(P.supervisor)
+    t = 0.0
+    s.paso(t, False, 0.0)
+    for _ in range(P.supervisor.n_adquisicion):
+        t += 0.0125
+        s.paso(t, True, 1.0)
+    while s.estado != Estado.PERDIDA:
+        t += 0.0125
+        s.paso(t, False, 0.5)
+    t += P.supervisor.t_reintento_s + 0.1
+    s.paso(t, False, 0.0, barrido_ok=False)
+    assert s.estado == Estado.BUSQUEDA
+
+
+def _hasta_barrido(s):
+    t = 0.0
+    s.paso(t, False, 0.0)
+    for _ in range(P.supervisor.n_adquisicion):
+        t += 0.0125
+        s.paso(t, True, 1.0)
+    while s.estado != Estado.PERDIDA:
+        t += 0.0125
+        s.paso(t, False, 0.5)
+    t += P.supervisor.t_reintento_s + 0.1
+    s.paso(t, False, 0.0, barrido_ok=True)
+    assert s.estado == Estado.BARRIDO
+    return t
+
+
+def test_supervisor_barrido_termina_en_busqueda():
+    s = Supervisor(P.supervisor)
+    t = _hasta_barrido(s)
+    s.paso(t + 0.0125, False, 0.0, barrido_ok=True, barrido_listo=True)
+    assert s.estado == Estado.BUSQUEDA
+    #* En BÚSQUEDA ya no se mueve sola: no vuelve a barrer sin pasar antes por SEGUIMIENTO.
+    s.paso(t + 1.0, False, 0.0, barrido_ok=True)
+    assert s.estado == Estado.BUSQUEDA
+
+
+def test_supervisor_barrido_se_interrumpe_si_cortan_los_motores():
+    s = Supervisor(P.supervisor)
+    t = _hasta_barrido(s)
+    s.paso(t + 0.0125, False, 0.0, barrido_ok=False)
+    assert s.estado == Estado.BUSQUEDA
+
+
+def test_ajuste_del_barrido_desde_el_tablero():
+    import argparse
+    import importlib
+    from pt.ajustes import Ajustes
+    from pt.control import ReferenciaVisual
+    programa = importlib.import_module("main")
+    Pp = Parametros()
+    a = argparse.Namespace(detector="rojo")
+    dets = programa.crear_detectores(Pp)
+    sup = Supervisor(Pp.supervisor)
+    aj = Ajustes(programa.lista_de_ajustes(a, Pp, con_camara=True))
+    vivo = programa.AjustesEnVivo(aj, a, Pp, None, dets, ReferenciaVisual(Pp, Geometria.desde_parametros(Pp)), sup)
+    assert aj.pedir({"barrido.vel_deg_s": 500.0})[1]                 # fuera de rango: rechazado
+    aj.pedir({"barrido.activo": False, "barrido.vel_deg_s": 40.0, "barrido.margen_deg": 8.0})
+    vivo.aplicar(dets["rojo"], 1.0)
+    assert (Pp.barrido.activo, Pp.barrido.vel_deg_s, Pp.barrido.margen_deg) == (False, 40.0, 8.0)
+
+
+
 if __name__ == "__main__":
     fallas = 0
     for nombre, f in list(globals().items()):

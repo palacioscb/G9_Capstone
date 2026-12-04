@@ -78,6 +78,9 @@ main { padding: 16px; display: grid; gap: 16px; max-width: 1500px; margin: 0 aut
 .seg button[aria-pressed="true"] { background: var(--s1); color: #fff; }
 .btn { border: 1px solid var(--ring); border-radius: 8px; text-decoration: none; display: inline-block; }
 .btn[aria-disabled="true"] { opacity: .45; pointer-events: none; }
+/*! display:inline-block pisa al atributo hidden (la regla de clase gana sobre la del navegador):
+    sin esto, un botón con hidden se sigue viendo. */
+.btn[hidden] { display: none; }
 .grid6 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 @media (max-width: 700px) { .grid6 { grid-template-columns: 1fr; } }
 .ch { position: relative; }
@@ -121,6 +124,15 @@ pre { margin: 0; font-size: 12px; white-space: pre-wrap; color: var(--ink-2); ma
 .md-fila input[type=text] { width: 170px; }
 .btn.pri { background: var(--s1); color: #fff; border-color: var(--s1); }
 .btn.paro { background: var(--critical); color: #fff; border-color: var(--critical); font-weight: 650; }
+/* Aviso accionable (03-12-2026): aparece arriba cuando hay algo que hacer, para no tener que
+   buscar el botón en la tarjeta «Plataforma»: salir de MODO_SEGURO, habilitar y fijar el cero. */
+#aviso { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px;
+  padding: 10px 12px; border-radius: 8px; border: 1px solid var(--ring); background: var(--surface-2); }
+#aviso[data-s="critical"] { border-color: var(--critical); box-shadow: inset 0 0 0 1px var(--critical); }
+#aviso[data-s="warning"] { border-color: var(--warning); }
+#aviso-t { font-weight: 600; flex: 1 1 320px; }
+#aviso-t small { display: block; font-weight: 400; color: var(--ink-2); }
+#aviso-b { display: flex; gap: 8px; flex-wrap: wrap; }
 #aj-nombre { width: 120px; }
 #aj-hist { max-height: 86px; }
 </style>
@@ -137,6 +149,15 @@ pre { margin: 0; font-size: 12px; white-space: pre-wrap; color: var(--ink-2); ma
 </header>
 
 <main>
+  <div id="aviso" hidden>
+    <div id="aviso-t"></div>
+    <div id="aviso-b">
+      <button class="btn pri" id="av-hab" hidden>Habilitar motores</button>
+      <button class="btn" id="av-rearm" hidden title="Sale de MODO_SEGURO sin energizar los motores">Rearmar sin motores</button>
+      <button class="btn" id="av-cero" hidden title="Centra la plataforma a mano y fija θ = 0 aquí. Queda guardado en el ESP32">Fijar cero aquí</button>
+      <button class="btn paro" id="av-corte" hidden>Cortar motores</button>
+    </div>
+  </div>
   <section class="top">
     <div class="card">
       <h2>Cámara</h2>
@@ -323,7 +344,7 @@ let ventana = 10, pausado = false, tUlt = 0, sucio = true, hoverT = null;
 
 const FALLAS = [[0x01,"nFAULT pan"],[0x02,"nFAULT tilt"],[0x04,"Sensor pan"],[0x08,"Sensor tilt"],
   [0x10,"Límite / tope pan"],[0x20,"Límite / tope tilt"],[0x40,"Pérdida de pasos"],[0x80,"Watchdog enlace"]];
-const ESTADO_SUP = {SEGUIMIENTO:"good", BUSQUEDA:"warning", PERDIDA:"warning", MODO_SEGURO:"critical",
+const ESTADO_SUP = {SEGUIMIENTO:"good", BUSQUEDA:"warning", BARRIDO:"serious", PERDIDA:"warning", MODO_SEGURO:"critical",
   HOMING:"neutral", INICIALIZACION:"neutral", DETENIDO:"neutral", FINALIZADO:"neutral"};
 const ESTADO_ESP = {LAZO:"good", RETENCION:"warning", ABIERTO:"serious", DESHABILITADO:"neutral", FALLA:"critical"};
 
@@ -409,7 +430,36 @@ function dibujar(c) {
 }
 
 // ---- imagen con superposición -----------------------------------------------------------------
+// Dos modos (03-12-2026):
+//   video: un flujo MJPEG en /video.mjpg, UNA conexión, el servidor empuja cada cuadro nuevo.
+//          Es el que da seguimiento fluido: el <img> se refresca solo y aquí sólo se copia al
+//          canvas para dibujar la superposición encima.
+//   respaldo: el antiguo fetch de /imagen.jpg, una conexión por cuadro. Se usa si el navegador
+//          no muestra MJPEG (no llega ningún cuadro en 3 s) o si el servidor no lo ofrece.
 const IMG = new Image(); let imgLista = false, imgPidiendo = false;
+let videoActivo = false, timerDibujo = null, timerRespaldo = null;
+
+function iniciarVideo() {
+  videoActivo = true;
+  IMG.onload = () => { if (!imgLista) { imgLista = true; $("img-msg").style.display = "none"; } };
+  IMG.onerror = () => { if (!imgLista) respaldoImagen("el navegador no pudo abrir el flujo"); };
+  IMG.src = "/video.mjpg?n=" + Date.now();
+  // Se redibuja al ritmo del flujo, no al de los datos: si el enlace de datos se atrasa, el
+  // video sigue corriendo igual.
+  clearInterval(timerDibujo);
+  timerDibujo = setInterval(() => { if (!document.hidden && imgLista) dibujarImagen(); },
+                            1000 / Math.max(CFG.imagen_hz, 1));
+  clearTimeout(timerRespaldo);
+  timerRespaldo = setTimeout(() => { if (!imgLista) respaldoImagen("sin cuadros por el flujo"); }, 3000);
+}
+function respaldoImagen(motivo) {
+  if (!videoActivo) return;
+  videoActivo = false;
+  clearInterval(timerDibujo); timerDibujo = null;
+  IMG.onload = IMG.onerror = null; IMG.src = "";
+  console.warn("Imagen: se vuelve al modo de respaldo (" + motivo + ")");
+  setInterval(pedirImagen, 1000 / Math.max(CFG.imagen_hz, 1));
+}
 function pedirImagen() {
   if (!CFG || !CFG.imagen_hz || imgPidiendo || document.hidden) return;
   imgPidiendo = true;
@@ -421,6 +471,12 @@ function pedirImagen() {
     IMG.src = u;
   }).catch(() => { imgPidiendo = false; });
 }
+// Pestaña oculta: se corta el flujo para no gastar la red del celular; al volver, se reanuda.
+document.addEventListener("visibilitychange", () => {
+  if (!videoActivo || !CFG) return;
+  if (document.hidden) { IMG.src = ""; }
+  else if (!IMG.src || IMG.src === window.location.href) { IMG.src = "/video.mjpg?n=" + Date.now(); }
+});
 function dibujarImagen() {
   const cv = $("img-cv"), g = cv.getContext("2d");
   if (!CFG) return;
@@ -522,7 +578,9 @@ function barraU(eje, v) {
 function tarjetas() {
   if (!D || !D.t.length) return;
   const e = EST;
-  $("t-modo").textContent = e.modo || "—"; pill("p-modo", ESTADO_SUP[e.modo]);
+  // En BARRIDO se agrega el tramo: «BARRIDO (3/6)», para seguir el recorrido desde lejos.
+  $("t-modo").textContent = (e.modo || "—") + (e.barrido ? ` (${e.barrido.tramo}/${e.barrido.tramos})` : "");
+  pill("p-modo", ESTADO_SUP[e.modo]);
   $("t-esp").textContent = e.esp32 || (CFG.enlace === "nulo" ? "sin enlace" : "sin telemetría");
   pill("p-esp", e.esp32 ? ESTADO_ESP[e.esp32] : (CFG.enlace === "nulo" ? "neutral" : "critical"));
   $("t-mot").textContent = CFG.habilitar ? "Motores HABILITADOS" : "Motores deshabilitados (observar)"; pill("p-mot", CFG.habilitar ? "serious" : "neutral");
@@ -559,6 +617,45 @@ function tarjetas() {
   }
   $("bit").innerHTML = (e.bitacora || []).slice().reverse().map(r => `<tr><td class="num">${r[0].toFixed(2)}</td><td>${r[1]}</td><td>${r[2]}</td><td>${r[3]}</td></tr>`).join("") || '<tr><td colspan="4">—</td></tr>';
   $("txt").textContent = (e.textos && e.textos.length) ? e.textos.join("\n") : "—";
+  pintarAviso(e, e.mando);
+}
+
+// ---- aviso accionable ----------------------------------------------------------------------------
+// Un solo lugar arriba para lo que hay que hacer ahora: salir de MODO_SEGURO, habilitar o cortar
+// los motores y fijar el cero. Los botones mandan las mismas órdenes de la tarjeta «Plataforma».
+function causaDe(e) {
+  if (e.fallas_txt && e.fallas_txt !== "-") return e.fallas_txt;
+  const b = (e.bitacora || []);
+  return b.length ? b[b.length - 1][3] : "";
+}
+function pintarAviso(e, m) {
+  const caja = $("aviso"), hayMando = !!(CFG && CFG.mando);
+  const ver = (id, v, txt) => { const b = $(id); b.hidden = !v; if (txt) b.textContent = txt; };
+  const motores = m ? !!m.motores : !!(CFG && CFG.habilitar);
+  let s = null, t = "";
+  if (e.modo === "MODO_SEGURO") {
+    s = "critical";
+    t = `MODO SEGURO — la RPi dejó de mandar consignas<small>${causaDe(e) || "causa en la bitácora"}. ` +
+        `Despejar la causa y rearmar; si el eje quedó en un tope, alejarlo a mano primero.</small>`;
+  } else if (e.esp32 === "FALLA") {
+    s = "critical";
+    t = `El ESP32 está en FALLA<small>${causaDe(e) || "ver «Mensajes del ESP32»"}. Rearmar cuando la causa ya no esté.</small>`;
+  } else if (hayMando && !motores) {
+    s = "warning";
+    t = `Motores cortados<small>La plataforma no se mueve. Para fijar el cero: centrarla a mano y usar «Fijar cero aquí».</small>`;
+  } else if (motores) {
+    s = "serious";
+    t = `Motores habilitados<small>La plataforma puede moverse sola.</small>`;
+  }
+  if (s === null || (!hayMando && s === "serious")) { caja.hidden = true; return; }
+  caja.hidden = false;
+  caja.dataset.s = s;
+  $("aviso-t").innerHTML = t;
+  const enSeguro = (e.modo === "MODO_SEGURO" || e.esp32 === "FALLA");
+  ver("av-hab", hayMando && !motores, enSeguro ? "Rearmar y habilitar motores" : "Habilitar motores");
+  ver("av-rearm", hayMando && enSeguro);
+  ver("av-cero", hayMando && !motores);
+  ver("av-corte", hayMando && motores);
 }
 
 // ---- mando de la plataforma (POST /mando) --------------------------------------------------------
@@ -573,6 +670,14 @@ function mdEnviar(cuerpo) {
 const mdNum = id => { const v = parseFloat($(id).value); return Number.isFinite(v) ? v : null; };
 function armarMando() {
   $("md-card").hidden = false;
+  //* Los botones del aviso mandan las mismas órdenes que la tarjeta: "habilitar" ya rearma el
+  //* supervisor y el ESP32 (main.py, MandoEnVivo), así que un clic basta para volver del MODO_SEGURO.
+  $("av-hab").addEventListener("click", () => mdEnviar({accion: "habilitar"}));
+  $("av-rearm").addEventListener("click", () => mdEnviar({accion: "rearmar"}));
+  $("av-corte").addEventListener("click", () => mdEnviar({accion: "deshabilitar"}));
+  $("av-cero").addEventListener("click", () => {
+    if (window.confirm("¿Fijar θ = 0 en la posición actual de los dos ejes?\n\nLos motores ya están cortados: centra la plataforma a mano antes de aceptar. El cero queda guardado en el ESP32.")) mdEnviar({accion: "cero"});
+  });
   $("md-card").addEventListener("click", ev => {
     const b = ev.target.closest("button"); if (!b) return;
     if (b.dataset.md) mdEnviar({accion: b.dataset.md});
@@ -757,7 +862,7 @@ function bucle() {
     else if (dt < 1000) { $("t-con").textContent = pausado ? "En vivo (gráficos en pausa)" : "En vivo"; pill("p-con", "good"); }
     else { $("t-con").textContent = `Sin datos hace ${(dt / 1000).toFixed(0)} s`; pill("p-con", "warning"); }
   }
-  if (sucio && D) { sucio = false; for (const c of CHARTS) dibujar(c); tarjetas(); dibujarImagen(); sincronizarAjustes(EST.aj); sincronizarMando(EST.mando); }
+  if (sucio && D) { sucio = false; for (const c of CHARTS) dibujar(c); tarjetas(); if (!videoActivo) dibujarImagen(); sincronizarAjustes(EST.aj); sincronizarMando(EST.mando); }
   requestAnimationFrame(bucle);
 }
 
@@ -770,6 +875,7 @@ fetch("/config").then(r => r.json()).then(cfg => {
   $("x-hist").textContent = `Últimos ${Math.round(CFG.segundos)} s en memoria, una fila por cuadro (${CFG.fps} Hz).`;
   if (!CFG.telemetria) { $("x-tel").setAttribute("aria-disabled", "true"); $("x-tel").textContent = "Telemetría ESP32 (no disponible en este modo)"; }
   if (!CFG.imagen_hz) $("img-msg").textContent = "Imagen desactivada (--monitor-imagen-hz 0, o falta OpenCV en la RPi).";
+  else if (CFG.video) iniciarVideo();
   else setInterval(pedirImagen, 1000 / CFG.imagen_hz);
   armarGraficos(); conectar(); requestAnimationFrame(bucle);
   if (CFG.ajustable) fetch("/ajustes").then(r => r.json()).then(armarAjustes).catch(() => {});

@@ -31,10 +31,23 @@ Placa de expansión con S/V/G por GPIO. Todo está en `include/config.h`.
 | STEP | GPIO12 (S) | GPIO26 (S) | GPIO12 es pin de arranque: **no** ponerle pull-up |
 | DIR | GPIO14 (S) | GPIO25 (S) | |
 | AS5600 SDA / SCL | GPIO21 / GPIO22 (bus 0) | GPIO18 / GPIO19 (bus 1) | |
+| Finales de carrera (cadena NC) | GPIO33 (S) | GPIO32 (S) | los **dos** topes del eje en serie, contra G |
 | AS5600 VCC | fila V del GPIO23 | fila V del GPIO5 | **debe ser 3,3 V**: medir V–G (puente de la placa) |
 | Enlace con la RPi | RX0 (GPIO3) ← pin 8 RPi · TX0 (GPIO1) → pin 10 RPi · G → GND RPi | | también escucha en GPIO16 (RX2) / GPIO17 (TX2) |
 
-- **Sin cablear todavía:** nFAULT, finales de carrera y M0/M1/M2. El firmware no los lee (`USAR_PIN_FAULT`, `USAR_FINES_CARRERA` y `USAR_PINES_MICROPASO` en `false`).
+- **Sin cablear todavía:** nFAULT y M0/M1/M2. El firmware no los lee (`USAR_PIN_FAULT` y `USAR_PINES_MICROPASO` en `false`).
+- **Finales de carrera (03-12-2026):** un pin por **eje**, no uno por tope. Los dos topes de un eje van en **cadena NC en serie** entre el pin y G:
+
+  ```
+  GPIO33 ──[COM·NC tope −]──[COM·NC tope +]── G        (GPIO32 para tilt)
+  ```
+
+  - Cada microswitch tiene tres terminales: **COM**, **NO** (abierto en reposo) y **NC** (cerrado en reposo). Se usan sólo COM y NC; el NO se aísla y queda sin conectar. Que sobre un cable es lo normal.
+  - Los colores no son estándar: identificar con el multímetro en continuidad. Sin pisar el tope, el par que pita es **COM + NC**; al pisar la palanca ese par se abre y pita el otro (**COM + NO**). El cable que aparece en los dos pares es **COM**.
+  - El pin queda en `INPUT_PULLUP` (`generador_pasos.cpp`): en reposo, con la cadena cerrada, se lee **LOW = ok**; al pisar cualquier tope **o si se corta un cable**, se lee **HIGH = ACTIVO** y el eje se deshabilita. Es a prueba de fallas: con contactos NO, un cable cortado se vería "todo bien" hasta el choque.
+  - Antirrebote de 3 ms (`FIN_ANTIRREBOTE_MS`) más 1 ms de reacción del lazo. Qué tope se pisó lo deduce el firmware por el signo de θ_med.
+  - `p` muestra `fin=ok` / `fin=ACTIVO` por eje. Con el tope pisado, `e 1` no habilita y lo dice: hay que alejar el eje **a mano**, con los motores cortados.
+  - El corte de ENABLE por hardware desde los topes (decisión del 07-09, EA-5) sigue pendiente: hoy la protección es por software.
 - **Micropasos:**
   - Los fija el hardware del driver. Con M0..M2 sueltos, el DRV8825 trabaja en paso completo (1,8°). Para 1/16, llevar M2 a 3V3.
   - El firmware parte en 1/1. Se cambia con `m <N>`, que queda guardado, y la prueba `t` los estima.

@@ -37,6 +37,7 @@ from pt.geometria import Geometria
 from pt.deteccion import DetectorLaser, DetectorLaserRojo, DetectorLuz, DetectorAvionRojo, DetectorForma
 from pt.supervisor import Supervisor, Estado
 from pt.control import ReferenciaVisual
+from pt.barrido import Barrido
 from pt.enlace import EnlaceNulo, EnlaceTrama, EnlaceSimulado
 from pt.registro import Registro, Grabacion
 
@@ -110,8 +111,12 @@ def argumentos():
     red.add_argument("--monitor-puerto", type=int, default=8000, help="puerto HTTP (por defecto 8000)")
     red.add_argument("--monitor-hz", type=float, default=20.0,
                      help="refrescos por segundo del tablero; cada refresco trae TODOS los cuadros nuevos")
-    red.add_argument("--monitor-imagen-hz", type=float, default=5.0,
-                     help="cuadros por segundo de la imagen en el tablero (0 = sin imagen)")
+    #* 03-12-2026: 20 cuadros/s en vez de 5. La imagen viaja por el flujo MJPEG /video.mjpg (una
+    #* sola conexión), así que lo que cuesta es la red (~4 Mbit/s a calidad 55), no la RPi.
+    red.add_argument("--monitor-imagen-hz", type=float, default=20.0,
+                     help="cuadros por segundo de la imagen en el tablero (0 = sin imagen; 20 por defecto)")
+    red.add_argument("--monitor-imagen-calidad", type=int, default=55, choices=range(20, 96),
+                     metavar="20..95", help="calidad JPEG del video del tablero (menos = menos red)")
     red.add_argument("--monitor-host", default="0.0.0.0",
                      help="0.0.0.0 = toda la red local; 127.0.0.1 = sólo por túnel SSH")
     red.add_argument("--monitor-segundos", type=float, default=120.0,
@@ -296,6 +301,21 @@ def lista_de_ajustes(a, P, con_camara):
                ayuda="2 = posición y velocidad; 3 = además aceleración. Cambiarlo reinicia el estimador."),
         Ajuste("feedforward", "Feedforward de velocidad (ω_ff)", "Predicción", "bool", bool(P.lazo.usar_feedforward),
                en_perfil=False, ayuda="Envía al ESP32 la velocidad estimada del objetivo, además de θ_ref."),
+        #* Barrido de búsqueda (estado BARRIDO, pt/barrido.py). No va en los perfiles: no depende
+        #* del objetivo sino del recorrido de la plataforma.
+        Ajuste("barrido.activo", "Barrido al perder el objetivo", "Búsqueda", "bool", bool(P.barrido.activo),
+               en_perfil=False,
+               ayuda="Si el objetivo no reaparece, la plataforma recorre su campo (izquierda, arriba-izq., "
+                     "arriba-der., abajo-der., abajo-izq.) y vuelve al centro. Desmarcado: queda quieta, como antes. "
+                     "Sólo barre con los motores habilitados y sin referencia manual."),
+        Ajuste("barrido.vel_deg_s", "Velocidad del barrido", "Búsqueda", "float", float(P.barrido.vel_deg_s),
+               2.0, 90.0, 1.0, "°/s", en_perfil=False,
+               ayuda="Más rápido acorta el recorrido (el perímetro completo son ~410°) pero deja menos cuadros "
+                     "por grado para reconocer el objetivo, y con exposición larga la imagen sale movida."),
+        Ajuste("barrido.margen_deg", "Margen al límite", "Búsqueda", "float", float(P.barrido.margen_deg),
+               0.0, 20.0, 0.5, "°", en_perfil=False,
+               ayuda="Los vértices quedan este margen dentro de los límites de recorrido. Bajarlo mira más "
+                     "campo, pero acerca el eje al tope: el firmware declara falla a 5° del límite."),
     ]
     if not getattr(a, "sin_recorte", False):
         #* Recorte de la zona de trabajo (pt/recorte.py). Parte APAGADO; sólo cambia lo que ve el detector.
@@ -402,6 +422,10 @@ class AjustesEnVivo:
             setattr(P.prediccion, clave, bool(valor))    #* prediccion.py lo lee en cada cuadro
         elif clave == "t_acel_max_s":
             P.prediccion.t_acel_max_s = float(valor)
+        elif clave.startswith("barrido."):
+            #* El barrido lee P.barrido en cada cuadro; el margen se aplica al barrido siguiente
+            #* (los vértices del que está en curso ya están calculados).
+            setattr(P.barrido, clave.split(".", 1)[1], valor)
         elif clave.startswith("roi."):
             #* Recorte de imagen (pt/recorte.py). Un cuadrilátero inválido lanza ValueError: no se activa,
             #* aplicar() lo informa y el tablero vuelve a mostrar el valor vigente.
@@ -556,7 +580,8 @@ class MonitorRed:
             "omega_max": 180.0,          #? OMEGA_MAX_DEG_S de esp_32/esp32_pan_tilt/include/config.h
         }
         self.srv = ServidorMonitor(puerto=a.monitor_puerto, host=a.monitor_host, hz=a.monitor_hz,
-                                   imagen_hz=a.monitor_imagen_hz, segundos=a.monitor_segundos, fps=fps,
+                                   imagen_hz=a.monitor_imagen_hz, calidad=a.monitor_imagen_calidad,
+                                   segundos=a.monitor_segundos, fps=fps,
                                    config=config, archivos={"registro.csv": lambda: reg.ruta},
                                    telemetria=getattr(enl, "historial_tel", None), ajustes=ajustes,
                                    mando=mando.m if mando else None)
@@ -569,7 +594,7 @@ class MonitorRed:
         self.ref_px = None
         self.urls = self.srv.iniciar()
 
-    def publicar(self, c, r, estado, pose, med, e, consigna, tel, lat, dpan, dtilt, fps, sup):
+    def publicar(self, c, r, estado, pose, med, e, consigna, tel, lat, dpan, dtilt, fps, sup, barrido=None):
         if self.t0_ns is None:
             self.t0_ns = c.t_exp_ns
         nan = float("nan")
@@ -589,7 +614,7 @@ class MonitorRed:
         if c.k % self.cada_estado == 0:
             self.srv.publicar_estado({
                 "t": (c.t_exp_ns - self.t0_ns) * 1e-9, "k": c.k, "fps": fps, "lat_ms": lat,
-                "modo": estado.value, "enlace_ok": bool(self.enl.ok()),
+                "modo": estado.value, "enlace_ok": bool(self.enl.ok()), "barrido": barrido,
                 "detectado": bool(r.valido), "pico": r.pico, "area": r.area,
                 "motivo": r.motivo or (f"detectado: {r.forma} (d = {r.dist:.2f})" if r.forma else "detectado"),
                 "det_pct": 100.0 * sum(self.validos) / max(len(self.validos), 1),
@@ -722,6 +747,8 @@ def main():
     det = detectores[a.detector]
     ref = ReferenciaVisual(P, geo)
     sup = Supervisor(P.supervisor, con_actuadores=(a.enlace != "nulo"))
+    #* Patrón de búsqueda (estado BARRIDO, entre PÉRDIDA y BÚSQUEDA): pt/barrido.py.
+    barrido = Barrido(P.barrido, P.lazo.lim_pan_deg, P.lazo.lim_tilt_deg)
     reg = Registro(a.registro, prefijo=f"{a.fuente}_{a.enlace}")
     vista = Ventana(geo) if a.ventana else None
     vivo = None
@@ -781,6 +808,7 @@ def main():
                 det = vivo.aplicar(det, t)       #* ajustes del tablero, ya validados (pt/ajustes.py)
             if mando:
                 mando.aplicar(det, t)            #* órdenes del tablero, ya validadas (pt/mando.py)
+            manual = mando.manual if mando else None
             seguimiento = sup.estado == Estado.SEGUIMIENTO
 
             # --- PI: detección -----------------------------------------------------------------
@@ -807,17 +835,24 @@ def main():
             # --- SE ----------------------------------------------------------------------------
             #* Con los motores cortados, MODO_SEGURO se deja solo cuando la causa desaparece; con
             #* los motores habilitados hace falta "Rearmar" en el tablero (pt/supervisor.py).
+            #* Sólo se barre si hay con qué moverse y nadie tomó el mando a mano desde el tablero.
+            puede_barrer = bool(P.barrido.activo and getattr(enl, "puede_mover", False) and manual is None)
             estado = sup.paso(t, med.valida, e.confianza, enl.ok(), enl.listo(), enl.en_falla(),
-                              rearme_auto=not getattr(enl, "puede_mover", False))
-            if estado != estado_ant and estado in (Estado.BUSQUEDA, Estado.PERDIDA):
-                det.reiniciar()                  # la ventana vuelve al cuadro completo
-                if estado == Estado.BUSQUEDA:
+                              rearme_auto=not getattr(enl, "puede_mover", False),
+                              barrido_ok=puede_barrer, barrido_listo=barrido.listo)
+            if estado != estado_ant:
+                if estado in (Estado.BUSQUEDA, Estado.PERDIDA, Estado.BARRIDO):
+                    det.reiniciar()              # la ventana vuelve al cuadro completo
+                if estado in (Estado.BUSQUEDA, Estado.BARRIDO):
                     ref.reiniciar()
+                if estado == Estado.BARRIDO:
+                    barrido.iniciar(t, pose)     #* parte desde donde quedó la plataforma
+                elif estado_ant == Estado.BARRIDO:
+                    barrido.reiniciar()          #* el próximo barrido parte de cero
             estado_ant = estado
 
             # --- CS-2 / CS-3: consigna al ESP32 --------------------------------------------------
             consigna = None
-            manual = mando.manual if mando else None
             if estado == Estado.MODO_SEGURO:
                 if not modo_seguro_avisado:
                     enl.retener()                #! la RPi deja de mandar consignas; el ESP32 retiene
@@ -829,6 +864,13 @@ def main():
                         #* Referencia de prueba del tablero: reemplaza a la del seguimiento (sin ω_ff).
                         consigna = (manual[0], manual[1], 0.0, 0.0)
                         ref.ref_retencion = (manual[0], manual[1])   # al volver, se retiene donde quedó
+                    elif estado == Estado.BARRIDO:
+                        #* Patrón de búsqueda: la referencia la da pt/barrido.py (sin ω_ff, porque
+                        #* no se está siguiendo a nadie). Si el objetivo aparece, el supervisor pasa
+                        #* a SEGUIMIENTO y la referencia vuelve a salir del estimador.
+                        rb = barrido.paso(t, pose)
+                        consigna = (rb[0], rb[1], 0.0, 0.0)
+                        ref.ref_retencion = (rb[0], rb[1])           # al salir, retiene donde quedó
                     else:
                         consigna = ref.consigna(estado == Estado.SEGUIMIENTO, e, pose)
                     if consigna is not None:
@@ -901,7 +943,8 @@ def main():
             fps = 0.9 * fps + 0.1 / max(ahora - t_prev_fps, 1e-6)
             t_prev_fps = ahora
             if mon:
-                mon.publicar(c, r, estado, pose, med, e, consigna, tel, lat, dpan, dtilt, fps, sup)
+                mon.publicar(c, r, estado, pose, med, e, consigna, tel, lat, dpan, dtilt, fps, sup,
+                             barrido=barrido.estado() if estado == Estado.BARRIDO else None)
             if vista:
                 if not vista.mostrar(c.img, r, estado, pose, consigna, fps):
                     motivo_fin = "ventana cerrada"

@@ -181,6 +181,27 @@ class Prediccion:
 # ---------------------------------------------------------------------------
 # SE — Supervisor de estados (subconjunto para la prueba de concepto)
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# SE-2 / CS-5 — Barrido de búsqueda (estado BARRIDO, entre PÉRDIDA y BÚSQUEDA)
+# ---------------------------------------------------------------------------
+@dataclass
+class Barrido:
+    """Recorrido del campo cuando el objetivo no reaparece (pt/barrido.py)."""
+    activo: bool = True
+    #* 25 °/s: a 80 fps son 0,31° por cuadro, así que el objetivo pasa por el campo de 65,6°
+    #* durante más de 2 s. Con el tope de ω del firmware (180 °/s) hay harto margen.
+    #? Valor de PARTIDA: subirlo acorta el barrido (el perímetro completo son ~410°, unos 17 s a
+    #? 25 °/s) pero deja menos cuadros por grado para detectar. Ajustar con el objetivo real.
+    vel_deg_s: float = 25.0
+    #! Los vértices quedan ESTE margen adentro de lim_pan_deg / lim_tilt_deg: el firmware declara
+    #! falla de límite fuera de [límite − 5°, límite + 5°] (MARGEN_LIMITE_DEG de config.h) y el PI
+    #! llega al vértice con atraso y algo de sobrepaso.
+    margen_deg: float = 5.0
+    tol_deg: float = 2.0          # se considera que la plataforma llegó al vértice con este error
+    espera_max_s: float = 2.0     # espera máxima en un vértice (si el eje no alcanza, se sigue)
+    max_s: float = 60.0           #! tope de duración del barrido completo
+
+
 @dataclass
 class Supervisor:
     n_adquisicion: int = 5        # cuadros válidos consecutivos para pasar a SEGUIMIENTO
@@ -280,6 +301,7 @@ class Parametros:
     deteccion_luz: DeteccionLuz = field(default_factory=DeteccionLuz)
     prediccion: Prediccion = field(default_factory=Prediccion)
     supervisor: Supervisor = field(default_factory=Supervisor)
+    barrido: Barrido = field(default_factory=Barrido)
     lazo: LazoExterno = field(default_factory=LazoExterno)
     deteccion_avion: DeteccionAvion = field(default_factory=DeteccionAvion)   # avión por color (avion_rojo)
     actuador: Actuador = field(default_factory=Actuador)

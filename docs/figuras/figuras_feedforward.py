@@ -29,8 +29,11 @@ from pt.parametros import Parametros            # noqa: E402
 
 T = 1 / 80.0
 TINTA, TINTA2, TENUE, GRILLA, EJE = "#0b0b0b", "#52514e", "#898781", "#e1e0d9", "#c3c2b7"
-AZUL, NARANJA, AGUA = "#2a78d6", "#eb6834", "#1baf7a"
-SIN, CON = AGUA, NARANJA          # mismas identidades que en prediccion_rls.pdf
+#* Paleta de la presentación (18-11-2026): una sola escala de azules, la de pred_lambda
+#* (figuras_prediccion.py, RAMPA_LAM). Lo real (el objetivo) va en negro.
+MARINO, MEDIO, CELESTE = "#0d366b", "#3987e5", "#86b6ef"
+SIN, CON = CELESTE, MARINO        # sin feedforward = celeste; con feedforward = azul marino
+OBJ = TINTA
 
 plt.rcParams.update({
     "font.family": "DejaVu Sans", "font.size": 8.5, "axes.titlesize": 9, "axes.labelsize": 8.5,
@@ -85,17 +88,19 @@ def fig_rampa():
     _, _, th1, om1 = seguir(pos, vel, 3.5, 1.0)
     fig, (a, b, c) = plt.subplots(3, 1, figsize=(7.2, 5.9), sharex=True, gridspec_kw=dict(hspace=0.30, height_ratios=[1.15, 1, 1]))
 
-    a.plot(t, ob, color=EJE, lw=1.4, label="objetivo")
-    a.plot(t, th0, color=SIN, label="plataforma, sin feedforward")
-    a.plot(t, th1, color=CON, label="plataforma, con feedforward")
+    #* Con feedforward la plataforma va casi sobre el objetivo: para que se vean las dos, la
+    #* plataforma va gruesa (azul marino) y el objetivo, fino y negro, encima.
+    h_sin, = a.plot(t, th0, color=SIN, lw=1.8, label="plataforma, sin feedforward")
+    h_con, = a.plot(t, th1, color=CON, lw=2.8, label="plataforma, con feedforward")
+    h_obj, = a.plot(t, ob, color=OBJ, lw=0.9, zorder=5, label="objetivo")
     a.set_ylabel("[°]")
     a.set_title("Ángulo del eje pan", loc="left", color=TINTA)
-    a.legend(loc="upper left", handlelength=1.5)
+    a.legend(handles=[h_obj, h_sin, h_con], loc="upper left", handlelength=1.5)
     a.set_ylim(-3, 64)
 
     b.axhline(0, color=EJE, lw=0.8)
-    b.plot(t, ob - th0, color=SIN)
-    b.plot(t, ob - th1, color=CON)
+    b.plot(t, ob - th0, color=SIN, lw=1.8)
+    b.plot(t, ob - th1, color=CON, lw=1.8)
     b.set_ylabel("[°]")
     b.set_title("Error de seguimiento (objetivo − plataforma)", loc="left", color=TINTA)
     kw = dict(fontsize=7.8, color=TINTA2, arrowprops=dict(arrowstyle="-", color=TENUE, lw=0.7, shrinkA=1, shrinkB=2))
@@ -106,10 +111,10 @@ def fig_rampa():
     b.set_ylim(-0.6, 6.2)
     b.yaxis.set_major_formatter(COMA)
 
-    c.axhline(v0, color=EJE, lw=1.2)
-    c.plot(t, om0, color=SIN)
-    c.plot(t, om1, color=CON)
-    c.text(3.46, v0 - 1.6, "línea gris: velocidad del objetivo (20 °/s)", fontsize=7.5, color=TENUE, va="top", ha="right")
+    c.plot(t, om0, color=SIN, lw=1.8)
+    c.plot(t, om1, color=CON, lw=2.8)
+    c.axhline(v0, color=OBJ, lw=0.9, zorder=5)
+    c.text(3.46, v0 - 1.6, "línea negra: velocidad del objetivo (20 °/s)", fontsize=7.5, color=TINTA2, va="top", ha="right")
     c.set_ylabel("[°/s]")
     c.set_title("Velocidad de comando ω_cmd que el PI entrega al generador de pasos", loc="left", color=TINTA)
     c.set_xlabel("tiempo [s]")
@@ -163,18 +168,19 @@ def fig_extrapolacion():
     t = np.linspace(0, 0.0625, 600)
     k = np.floor(t / T)
     fig, ax = plt.subplots(figsize=(7.2, 2.7))
-    ax.plot(t * 1e3, v * t, color=EJE, lw=1.4, label="objetivo real (20 °/s)")
-    ax.plot(t * 1e3, v * k * T, color=SIN, label="referencia sin ω_ff: escalera de 0,25°")
-    ax.plot(t * 1e3, v * k * T + v * (t - k * T), color=CON, ls=(0, (4, 2.5)), label="referencia con ω_ff: el ESP32 la hace avanzar cada 1 ms")
+    #* La referencia con ω_ff coincide con el objetivo: va gruesa (azul marino) y el objetivo, fino y negro, encima.
+    h_sin, = ax.plot(t * 1e3, v * k * T, color=SIN, lw=1.8, label="referencia sin ω_ff: escalera de 0,25°")
+    h_con, = ax.plot(t * 1e3, v * k * T + v * (t - k * T), color=CON, lw=3.4, label="referencia con ω_ff: el ESP32 la hace avanzar cada 1 ms")
+    h_obj, = ax.plot(t * 1e3, v * t, color=OBJ, lw=0.9, zorder=4, label="objetivo real (20 °/s)")
     for i in range(6):
-        ax.plot([i * T * 1e3], [v * i * T], "o", ms=6.5, mfc=TINTA2, mec="white", mew=1.4, zorder=5)
-    ax.plot([], [], "o", ms=6.5, mfc=TINTA2, mec="white", mew=1.4, label="llega una consigna de la RPi (cada 12,5 ms)")
+        ax.plot([i * T * 1e3], [v * i * T], "o", ms=6.5, mfc=OBJ, mec="white", mew=1.4, zorder=5)
+    h_lleg, = ax.plot([], [], "o", ms=6.5, mfc=OBJ, mec="white", mew=1.4, ls="none", label="llega una consigna de la RPi (cada 12,5 ms)")
     ax.set_xlabel("tiempo [ms]")
     ax.set_ylabel("referencia θ_ref [°]")
     ax.yaxis.set_major_formatter(COMA)
     ax.xaxis.set_major_formatter(COMA)
     ax.set_xlim(0, 62.5)
-    ax.legend(loc="upper left", handlelength=2.2)
+    ax.legend(handles=[h_obj, h_sin, h_con, h_lleg], loc="upper left", handlelength=2.2)
     guardar(fig, "ff_extrapolacion")
 
 

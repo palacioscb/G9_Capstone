@@ -34,12 +34,28 @@
 //    tilt     AS5600 SDA           18     S     bus I2C 1 ("Wire1")
 //             AS5600 SCL           19     S
 //             AS5600 VCC           (5)    V     sólo alimentación desde la fila V del GPIO5
+//    pan      FIN cadena NC        33     S     los dos topes del eje EN SERIE, contra G
+//    tilt     FIN cadena NC        32     S     ídem
 //    enlace   RX0 <- TX de la RPi  3      S     pin 8 del header de la RPi (GPIO14, TXD)
 //             TX0 -> RX de la RPi  1      S     pin 10 del header de la RPi (GPIO15, RXD)
 //             GND común            (23)   G     debe ir a un pin GND de la RPi (6, 9, 14...)
 //
-//* Sin cablear por ahora: nFAULT, finales de carrera y M0/M1/M2 (micropasos). Por eso
-//* USAR_PIN_FAULT = false, USAR_FINES_CARRERA = false y USAR_PINES_MICROPASO = false.
+//* Sin cablear por ahora: nFAULT y M0/M1/M2 (micropasos). Por eso USAR_PIN_FAULT = false y
+//* USAR_PINES_MICROPASO = false.
+//* FINALES DE CARRERA (03-12-2026): un pin por EJE, no uno por tope. Los dos topes del eje van
+//* en CADENA NC EN SERIE entre el pin y G:
+//*     GPIO33 ── [COM tope− NC] ── [COM tope+ NC] ── G        (ídem GPIO32 para tilt)
+//* generador_pasos.cpp deja el pin en INPUT_PULLUP, así que en reposo (cadena cerrada) se lee
+//* LOW = "ok" y con cualquier tope pisado se lee HIGH = ACTIVO (ver FIN_CONTACTO_NC).
+//! El cable cortado, un terminal flojo o el conector suelto abren la cadena y se leen como
+//! TOPE PISADO: la falla salta sola (fail-safe). Con contactos NO sería al revés: un cable
+//! cortado se vería "todo bien" hasta que el eje choque.
+//! Sólo se usan COM y NC de cada microswitch; el tercer terminal (NO) queda aislado y sin usar.
+//! Los colores de los cables NO son estándar: identificar COM/NO/NC con el multímetro en
+//! continuidad (el par que pita en reposo es COM+NC; el que pita sólo al pisar, COM+NO; COM es
+//! el cable que aparece en los dos pares). Ver docs/conexiones_laboratorio.md.
+//? Un solo pin por eje no distingue qué tope se pisó: el firmware lo deduce por el signo de
+//? θ_med, que es suficiente para el mensaje de la falla.
 //! Los micropasos los fija el HARDWARE del driver (pines M0..M2 o interruptores de la base).
 //! El firmware tiene que saber cuál es: comando 'm' de la consola (queda guardado en la
 //! memoria del ESP32) y la prueba 't' lo estima. Con M0..M2 sueltos el DRV8825 trabaja en
@@ -63,7 +79,7 @@ constexpr uint8_t PIN_M0 = PIN_NC;
 constexpr uint8_t PIN_M1 = PIN_NC;
 constexpr uint8_t PIN_M2 = PIN_NC;
 
-constexpr bool    USAR_FINES_CARRERA = false;  //! topes no cableados todavía
+constexpr bool    USAR_FINES_CARRERA = true;   //* cableados el 03-12-2026 (cadena NC por eje)
 constexpr bool    FIN_CONTACTO_NC    = true;   // NC en serie: activo = pin en ALTO
 constexpr uint8_t FIN_ANTIRREBOTE_MS = 3;      // lecturas seguidas (a 1 kHz) para aceptar el tope
 
@@ -137,8 +153,8 @@ struct ConfigEje {
 //todo Cuando estén medidos, copiarlos aquí también (los imprime 'p'), para no depender de la memoria.
 constexpr ConfigEje EJES[2] = {
   //   nombre  STEP DIR EN FAULT FIN  SDA SCL bus  sgnM sgnS  rel   cero   limMin  limMax   Kp    Ki
-  {   "pan",    12, 14, 13, PIN_NC, PIN_NC, 21, 22, 0, +1,  +1, 1.0f,   -1,  -60.0f, +60.0f, 3.0f,  2.25f },
-  {   "tilt",   26, 25, 27, PIN_NC, PIN_NC, 18, 19, 1, +1,  +1, 1.0f,   -1,  -30.0f, +30.0f, 10.0f, 25.0f },
+  {   "pan",    12, 14, 13, PIN_NC,     33, 21, 22, 0, +1,  +1, 1.0f,   -1,  -60.0f, +60.0f, 3.0f,  2.25f },
+  {   "tilt",   26, 25, 27, PIN_NC,     32, 18, 19, 1, +1,  +1, 1.0f,   -1,  -30.0f, +30.0f, 10.0f, 25.0f },
 };
 constexpr uint8_t EJE_PAN  = 0;
 constexpr uint8_t EJE_TILT = 1;

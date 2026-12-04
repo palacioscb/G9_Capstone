@@ -50,6 +50,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CARPETA_WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "monitor_web")
 CUERPO_MAX = 4096              # bytes de un POST de ajustes (un pedido real ocupa < 300)
+#* Flujo de video (03-12-2026). Antes el navegador pedía /imagen.jpg con un fetch por cuadro:
+#* a 5 Hz, y cada uno abría su propia conexión TCP (BaseHTTPRequestHandler respondía en HTTP/1.0
+#* y cerraba). Por eso el video se veía cortado. Ahora hay un flujo MJPEG
+#* (multipart/x-mixed-replace) en /video.mjpg: UNA conexión, y el servidor empuja cada cuadro
+#* nuevo en cuanto el lazo lo publica. /imagen.jpg se mantiene como respaldo.
+FRONTERA_MJPEG = "cuadrog9"
+ESPERA_CUADRO_S = 0.5          # si el lazo no publica, el flujo reenvía el último cuadro
 
 #* Variables rápidas, una fila por cuadro. El orden es el del CSV y el del arreglo que recibe
 #* el navegador. Ángulos en grados, píxeles en px, ω en °/s.
@@ -110,7 +117,9 @@ def ips_locales():
 class _Codificador:
     """JPEG del último cuadro. OpenCV si está; si no, Pillow; si no, sin imagen."""
 
-    def __init__(self, calidad=60):
+    def __init__(self, calidad=55):
+        #* Calidad 55: a 640x480 un cuadro pesa ~25 kB, así que 20 cuadros/s son ~4 Mbit/s, que
+        #* el hotspot sostiene. Subirla encarece la red, no la RPi (imencode cuesta ~2 ms).
         self.calidad = calidad
         self.cv2 = self.pil = None
         try:
@@ -143,9 +152,9 @@ class ServidorMonitor:
     #* reemplaza una referencia al estado. Todo lo caro (JSON, JPEG, CSV, sockets) ocurre en los
     #* hilos del servidor. Si el navegador se atrasa, se pierden refrescos de vista, nunca cuadros
     #* del lazo ni filas del registro.
-    def __init__(self, puerto=8000, host="0.0.0.0", hz=20.0, imagen_hz=5.0, segundos=120.0,
+    def __init__(self, puerto=8000, host="0.0.0.0", hz=20.0, imagen_hz=20.0, segundos=120.0,
                  fps=80.0, config=None, archivos=None, telemetria=None, max_clientes=5, ajustes=None,
-                 mando=None):
+                 mando=None, calidad=55):
         self.puerto, self.host = int(puerto), host
         self.periodo = 1.0 / max(float(hz), 1.0)
         self.imagen_hz = float(imagen_hz)
@@ -162,8 +171,12 @@ class ServidorMonitor:
         self._img, self._img_n = None, 0
         self._jpeg, self._jpeg_n = None, -1
         self._lock_jpeg = threading.Lock()
-        self.cod = _Codificador()
+        #* El flujo de video espera aquí a que el lazo publique un cuadro nuevo, en vez de
+        #* consultar cada pocos milisegundos: así el cuadro sale apenas está listo.
+        self._cuadro_nuevo = threading.Condition()
+        self.cod = _Codificador(calidad)
         self.clientes = 0
+        self.clientes_img = 0
         self.parar = threading.Event()
         self.httpd = None
         self._hilo = None
@@ -179,11 +192,14 @@ class ServidorMonitor:
         self.estado = estado                       # reemplazo atómico de la referencia
 
     def quiere_imagen(self):
-        return self.cod.disponible and self.imagen_hz > 0 and self.clientes > 0
+        #* Nadie mirando -> el lazo no copia ni publica cuadros (ahorra ~0,1 ms por cuadro).
+        return self.cod.disponible and self.imagen_hz > 0 and (self.clientes + self.clientes_img) > 0
 
     def publicar_imagen(self, img):
         self._img = img                            #! debe ser una COPIA (la cámara reusa buffers)
         self._img_n += 1
+        with self._cuadro_nuevo:
+            self._cuadro_nuevo.notify_all()        #* despierta a los flujos de video
 
     # ---- lado del servidor --------------------------------------------------------------------
     def filas_desde(self, ultimo):
@@ -194,12 +210,24 @@ class ServidorMonitor:
             return nuevas, self.filas[-1][0]
 
     def jpeg(self):
+        return self.jpeg_n()[0]
+
+    def jpeg_n(self):
+        """(bytes del JPEG, número de cuadro). Se codifica UNA vez por cuadro, aunque haya
+        varios tableros abiertos."""
         with self._lock_jpeg:
             if self._img is None:
-                return None
+                return None, -1
             if self._jpeg_n != self._img_n:
                 self._jpeg, self._jpeg_n = self.cod.jpeg(self._img), self._img_n
-            return self._jpeg
+            return self._jpeg, self._jpeg_n
+
+    def esperar_cuadro(self, visto, espera=ESPERA_CUADRO_S):
+        """Bloquea hasta que haya un cuadro posterior a `visto` (o hasta `espera`)."""
+        with self._cuadro_nuevo:
+            if self._img_n <= visto:
+                self._cuadro_nuevo.wait(espera)
+        return self._img_n
 
     def config_json(self):
         c = dict(self.config)
@@ -207,14 +235,19 @@ class ServidorMonitor:
                  hz=1.0 / self.periodo, imagen_hz=self.imagen_hz if self.cod.disponible else 0,
                  segundos=self.filas.maxlen / max(self.config.get("fps", 80.0), 1.0),
                  telemetria=self.telemetria is not None, ajustable=self.ajustes is not None,
-                 mando=self.mando is not None)
+                 mando=self.mando is not None, video=bool(self.cod.disponible))
         return limpiar(c)
 
     def iniciar(self):
         servidor = self
 
         class Manejador(BaseHTTPRequestHandler):
-            server_version = "MonitorG9/1.0"
+            server_version = "MonitorG9/1.1"
+            #* HTTP/1.1 = conexión reutilizable. Con HTTP/1.0 cada /estado, /ajustes o /imagen.jpg
+            #* abría y cerraba su propio socket; en el celular eso agregaba decenas de ms por
+            #* petición. Todas las respuestas de _enviar() llevan Content-Length, que es lo que
+            #* HTTP/1.1 exige para poder mantener la conexión abierta.
+            protocol_version = "HTTP/1.1"
 
             def log_message(self, *args):          # sin una línea por petición en la consola
                 pass
@@ -257,6 +290,8 @@ class ServidorMonitor:
                         self._json(limpiar(aj.descripcion()) if aj else {"habilitado": False})
                     elif ruta == "/flujo":
                         self._flujo()
+                    elif ruta == "/video.mjpg":
+                        self._video()
                     elif ruta == "/imagen.jpg":
                         j = servidor.jpeg()
                         if j is None:
@@ -293,6 +328,18 @@ class ServidorMonitor:
                 ruta = self.path.split("?", 1)[0]
                 try:
                     aj = servidor.ajustes
+                    #! Con HTTP/1.1 la conexión se reutiliza, así que el cuerpo se lee SIEMPRE
+                    #! antes de rechazar el pedido: si quedara sin leer en el socket, la petición
+                    #! siguiente empezaría leyendo esos bytes y fallaría.
+                    try:
+                        n = int(self.headers.get("Content-Length") or 0)
+                    except ValueError:
+                        n = -1
+                    if not 0 < n <= CUERPO_MAX:
+                        #* Largo desconocido o fuera de rango: no se puede vaciar el socket a ciegas.
+                        self.close_connection = True
+                        return self._json({"ok": False, "error": "cuerpo vacío o demasiado largo"}, 413)
+                    cuerpo = self.rfile.read(n)
                     if ruta not in ("/ajustes", "/mando"):
                         return self._json({"ok": False, "error": "ruta desconocida"}, 404)
                     if (aj if ruta == "/ajustes" else servidor.mando) is None:
@@ -301,13 +348,7 @@ class ServidorMonitor:
                     if "application/json" not in (self.headers.get("Content-Type") or "").lower():
                         return self._json({"ok": False, "error": "Content-Type debe ser application/json"}, 415)
                     try:
-                        n = int(self.headers.get("Content-Length") or 0)
-                    except ValueError:
-                        n = 0
-                    if not 0 < n <= CUERPO_MAX:
-                        return self._json({"ok": False, "error": "cuerpo vacío o demasiado largo"}, 413)
-                    try:
-                        pedido = json.loads(self.rfile.read(n).decode("utf-8"))
+                        pedido = json.loads(cuerpo.decode("utf-8"))
                     except (ValueError, UnicodeDecodeError):
                         pedido = None
                     if not isinstance(pedido, dict):
@@ -333,15 +374,63 @@ class ServidorMonitor:
                 except (BrokenPipeError, ConnectionResetError):
                     pass
 
+            #* Respuesta sin fin (SSE o MJPEG): no hay Content-Length que anunciar, así que esta
+            #* conexión no se reutiliza. Se marca para que el manejador no espere otra petición.
+            def _cabecera_flujo(self, tipo):
+                self.close_connection = True
+                self.send_response(200)
+                self.send_header("Content-Type", tipo)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Accel-Buffering", "no")
+                self.send_header("Connection", "close")
+                self.end_headers()
+
+            def _video(self):
+                """MJPEG: una conexión, un cuadro por cada uno que publica el lazo (MON-1).
+
+                El navegador lo muestra en un <img> y el tablero lo copia al canvas para dibujar
+                la superposición encima. Si falta OpenCV/Pillow no hay imagen que mandar.
+                """
+                if not servidor.cod.disponible or servidor.imagen_hz <= 0:
+                    self._enviar(503, "text/plain; charset=utf-8", "Imagen desactivada.".encode())
+                    return
+                if servidor.clientes_img >= servidor.max_clientes:
+                    self._enviar(503, "text/plain; charset=utf-8", "Demasiados tableros abiertos.".encode())
+                    return
+                self._cabecera_flujo(f"multipart/x-mixed-replace; boundary={FRONTERA_MJPEG}")
+                with servidor.lock:
+                    servidor.clientes_img += 1
+                visto, periodo = -1, 1.0 / max(servidor.imagen_hz, 1.0)
+                try:
+                    while not servidor.parar.is_set():
+                        t0 = time.monotonic()
+                        visto = servidor.esperar_cuadro(visto)
+                        j, n = servidor.jpeg_n()
+                        if j is None:
+                            servidor.parar.wait(periodo)
+                            continue
+                        visto = n
+                        self.wfile.write(b"--" + FRONTERA_MJPEG.encode() + b"\r\n"
+                                         b"Content-Type: image/jpeg\r\n"
+                                         b"Content-Length: " + str(len(j)).encode() + b"\r\n\r\n"
+                                         + j + b"\r\n")
+                        self.wfile.flush()
+                        #! Tope de cuadros por segundo: si el lazo publica más seguido que
+                        #! imagen_hz, el flujo no inunda la red ni al navegador.
+                        sobra = periodo - (time.monotonic() - t0)
+                        if sobra > 0:
+                            servidor.parar.wait(sobra)
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+                finally:
+                    with servidor.lock:
+                        servidor.clientes_img -= 1
+
             def _flujo(self):
                 if servidor.clientes >= servidor.max_clientes:
                     self._enviar(503, "text/plain; charset=utf-8", "Demasiados tableros abiertos.".encode())
                     return
-                self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream")
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("X-Accel-Buffering", "no")
-                self.end_headers()
+                self._cabecera_flujo("text/event-stream")
                 with servidor.lock:
                     servidor.clientes += 1
                 #* Al conectarse recibe los últimos ~3 s, para que los gráficos no partan vacíos.

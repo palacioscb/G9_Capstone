@@ -221,7 +221,9 @@ def fig_lazo_cerrado():
     datos = json.load(open(os.path.join(AQUI, "datos_barrido_lazo_cerrado.json"), encoding="utf-8"))["filas"]
     #* Régimen = tramos de SEGUIMIENTO sin oclusiones de la corrida sintética (1–2,9 s y 7–10 s).
     regimen = lambda r: math.sqrt((1.9 * r["rms_1a2.9s_px"] ** 2 + 3.0 * r["rms_7a10s_px"] ** 2) / 4.9)
-    series = (("sin feedforward\n(orden 3)", 0, 3, AGUA), ("con feedforward,\norden 2", 1, 2, AZUL), ("con feedforward,\norden 3", 1, 3, NARANJA))
+    #* Paleta de la presentación (18-11-2026): la escala de azules de RAMPA_LAM.
+    series = (("sin feedforward\n(orden 3)", 0, 3, RAMPA_LAM[0.60]), ("con feedforward,\norden 2", 1, 2, RAMPA_LAM[0.80]),
+              ("con feedforward,\norden 3", 1, 3, RAMPA_LAM[0.95]))
     fig, ejes = plt.subplots(1, 2, figsize=(7.2, 3.1), sharey=True, gridspec_kw=dict(wspace=0.5))
     resumen = {}
     for ax, ruido in zip(ejes, (0.0, 1.0)):

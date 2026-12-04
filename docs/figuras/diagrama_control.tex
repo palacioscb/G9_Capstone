@@ -1,0 +1,97 @@
+% diagrama_control.tex — Modelo de control vigente (19-11-2026), para la presentación.
+% Lectura de arriba hacia abajo y de izquierda a derecha: el objetivo entra arriba a la izquierda,
+% la Raspberry Pi calcula la consigna (fila superior) y el ESP32 la sigue (fila inferior).
+% Compilar:  xelatex diagrama_control.tex   y   pdftoppm -png -r 300 -singlefile diagrama_control.pdf diagrama_control
+\documentclass[tikz,border=6pt]{standalone}
+\usepackage{fontspec}
+\setmainfont{Carlito}
+\usetikzlibrary{arrows.meta,positioning,calc,fit,backgrounds}
+\definecolor{marino}{HTML}{0D366B}
+\definecolor{celeste}{HTML}{86B6EF}
+\definecolor{tinta}{HTML}{0B0B0B}
+\definecolor{tinta2}{HTML}{52514E}
+\definecolor{relleno}{HTML}{F4F6F9}
+\definecolor{marco}{HTML}{7A808A}
+\newcommand{\sy}[2]{\textit{#1}\textsubscript{#2}}
+\newcommand{\chico}[1]{{\fontsize{8.5}{10}\selectfont\color{tinta2}#1}}
+\begin{document}
+\begin{tikzpicture}[
+  font=\fontsize{10.5}{12.5}\selectfont, >={Latex[length=2.3mm,width=1.6mm]},
+  caja/.style={draw=tinta, line width=0.6pt, rounded corners=2pt, fill=relleno, align=center, inner xsep=5pt, inner ysep=4pt, minimum height=12mm},
+  nueva/.style={caja, draw=marino, line width=1.1pt, fill=celeste!28},
+  sub/.style={font=\fontsize{8.5}{10}\selectfont, text=tinta2},
+  suma/.style={draw=tinta, circle, line width=0.6pt, minimum size=5.4mm, inner sep=0pt, fill=white},
+  fl/.style={->, draw=tinta, line width=0.7pt},
+  ff/.style={->, draw=marino, line width=1.3pt},
+  sup/.style={->, draw=tinta2, dashed, line width=0.7pt},
+  etq/.style={font=\fontsize{9.5}{11}\selectfont, text=tinta},
+  grupo/.style={draw=marco, dashed, line width=0.7pt, rounded corners=4pt, inner sep=0pt}]
+
+% ================= Fila 1: visión y predicción (RPi) =================
+\node[etq, anchor=east] (obj) at (0.95,0) {objetivo};
+\node[caja, minimum width=30mm] (cam) at (3.3,0) {Cámara IMX219\\[-1pt]\chico{80 cuadros/s}};
+\node[nueva, minimum width=40mm] (det) at (8.4,0) {Detección\\[-1pt]\chico{avión por forma · láser · luz}};
+\node[caja, minimum width=43mm] (geo) at (13.45,0) {Geometría\\[-1pt]\chico{píxel + pose → dirección}\\[-3pt]\chico{del objetivo en el mundo}};
+\node[nueva, minimum width=44mm] (pred) at (18.55,0) {Predictor RLS\\[-1pt]\chico{3 parámetros, \textit{λ} = 0,8}\\[-3pt]\chico{rechaza mediciones malas}};
+\node[draw=tinta2, dashed, line width=0.7pt, rounded corners=2pt, fill=white, align=center, inner sep=5pt, minimum width=56mm, minimum height=12mm] (sup) at (24.75,0)
+  {Supervisor de estados\\[-1pt]\chico{búsqueda · seguimiento · pérdida · modo seguro}\\[-3pt]\chico{usa: validez de la detección, confianza}\\[-3pt]\chico{del predictor, límites y fallas}};
+
+\draw[fl] (obj) -- (cam);
+\draw[fl] (cam) -- node[above, etq, pos=0.4] {imagen} (det);
+\draw[fl] (det) -- node[above, etq] {(\textit{u}, \textit{w})} (geo);
+\draw[fl] (geo) -- node[above, etq] {\sy{θ}{obj}} (pred);
+\draw[sup] (pred) -- (sup);
+
+% ================= Fila 2: lazo interno (ESP32) =================
+\def\yy{-4.4}
+\node[nueva, minimum width=29mm] (avance) at (3.0,\yy) {Avance de la\\referencia};
+\node[suma] (s1) at (5.4,\yy) {};
+\node[caja, minimum width=23mm] (pi) at (7.3,\yy) {PI\\[-1pt]\chico{\sy{K}{p} + \sy{K}{i}/s}};
+\node[suma] (s2) at (9.4,\yy) {};
+\node[caja, minimum width=24mm] (lim) at (11.3,\yy) {Límites\\[-1pt]\chico{\sy{ω}{máx}, \sy{α}{máx}}};
+\node[caja, minimum width=25mm] (gen) at (14.75,\yy) {Generador\\de pasos\\[-1pt]\chico{STEP / DIR}};
+\node[caja, minimum width=38mm] (planta) at (21.75,\yy) {DRV8825 + NEMA 17\\+ plataforma\\[-1pt]\chico{micropasos 1/16}};
+\coordinate (theta) at (24.6,\yy);
+
+\draw[fl] (avance) -- (s1);
+\draw[fl] (s1) -- node[above, etq] {\sy{e}{}} (pi);
+\draw[fl] (pi) -- (s2);
+\draw[fl] (s2) -- (lim);
+\draw[fl] (lim) -- node[above, etq] {\sy{ω}{cmd}} (gen);
+\draw[fl] (gen) -- (planta);
+\draw[fl] (planta) -- (theta) -- ++(0.8,0) node[right, etq] {\sy{θ}{}};
+\fill[tinta] (theta) circle (1.5pt);
+\node[etq, anchor=south east] at ($(s1.west)+(-0.03,0.02)$) {+};
+\node[etq, anchor=north east] at ($(s1.south)+(-0.06,0.0)$) {−};
+\node[etq, anchor=south east] at ($(s2.west)+(-0.03,0.02)$) {+};
+\node[etq, anchor=south west, text=marino] at ($(s2.north)+(0.06,-0.04)$) {+};
+
+% ---------------- Realimentación del ángulo (solo dentro del ESP32) ----------------
+\node[caja, minimum width=24mm] (as) at (14.75,-6.35) {AS5600\\[-1pt]\chico{12 bits}};
+\draw[fl] (theta) |- (as.east);
+\draw[fl] (as.west) -| node[pos=0.16, above, etq] {\sy{θ}{med}} (s1.south);
+
+% ================= Consigna RPi → ESP32: θ_ref y ω_ff =================
+\draw[fl] ($(pred.south)+(-0.55,0)$) -- ++(0,-1.0) coordinate (c1) -- (c1 -| 0.55,0) |- node[pos=0.25, left, etq] {\sy{θ}{ref}} (avance.west);
+\draw[ff] ($(pred.south)+(0.05,0)$) -- ++(0,-2.1) coordinate (c2) -- (c2 -| 3.0,0) -- (avance.north);
+\draw[ff] (c2 -| s2) -- (s2.north);
+\fill[marino] (c2 -| 3.0,0) circle (1.8pt);
+\fill[marino] (c2 -| s2) circle (1.8pt);
+\node[etq, text=marino, anchor=south west] at ($(c2 -| 9.6,0)+(0,0.02)$) {\sy{ω}{ff}: velocidad estimada del objetivo (\textbf{feedforward})};
+\node[sub, anchor=north west] at ($(c1 -| 0.75,0)+(0,-0.1)$) {enlace UART · 921 600 Bd · una consigna por cuadro};
+
+% ================= Acciones del supervisor =================
+\draw[sup] ($(sup.south)+(-2.3,0)$) -- ++(0,-1.55) coordinate (h1) -- (h1 -| 19.25,0) |- (16.55,-3.55);
+\node[sub, anchor=south, align=center] at ($(h1)!0.5!(h1 -| 19.25,0)$) {seguir o retener\\[-2pt]la referencia};
+\draw[sup] ($(sup.south)+(-1.4,0)$) -- (sup.south -| 23.35,0) -- (23.35,\yy+0.65);
+\node[sub, anchor=west] at (23.45,-2.3) {habilitación (EN)};
+
+% ---------------- Marcos ----------------
+\begin{scope}[on background layer]
+  \node[grupo, fit={(6.1,-1.4) (20.95,1.05)}] (rpi) {};
+  \node[grupo, fit={(0.95,-7.45) (16.55,-3.55)}] (esp) {};
+\end{scope}
+\node[sub, anchor=south west, text=marco] at ($(rpi.south west)+(0.15,0.05)$) {\textbf{Raspberry Pi 5} · un cálculo por cuadro (80 Hz)};
+\node[sub, anchor=south west, text=marco] at ($(esp.south west)+(0.15,0.05)$) {\textbf{ESP32} · lazo a 1 kHz · uno por eje (pan y tilt)};
+\end{tikzpicture}
+\end{document}

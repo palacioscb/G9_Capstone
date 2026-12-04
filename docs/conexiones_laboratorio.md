@@ -6,12 +6,16 @@ IEE2913 Diseño Eléctrico (Capstone), Grupo 9 · Plataforma pan-tilt de seguimi
 
 **El firmware y la RPi ya están ajustados a este cableado.** Las secciones 3 y 4 muestran la propuesta original (pines distintos, USB, nFAULT, topes y M0..M2) y quedan como referencia para la PCB.
 
+> **03-12-2026.** Los finales de carrera pasan a GPIO33 (pan) y GPIO32 (tilt), y `USAR_FINES_CARRERA` queda en `true`. La propuesta original los ponía en GPIO13 y GPIO23, pero GPIO13 hoy es nENABLE de pan. GPIO32 y GPIO33 estaban reservados para M0/M1 en la sección 3: la PCB debe dejarlos libres, porque los micropasos los fija el hardware del driver y esos pines no van al ESP32.
+
 | Señal | ESP32 (placa S/V/G) | Otro extremo |
 |---|---|---|
 | nENABLE / STEP / DIR pan (azimut) | GPIO13 / GPIO12 / GPIO14 (S) | DRV8825 pan |
 | nENABLE / STEP / DIR tilt (elevación) | GPIO27 / GPIO26 / GPIO25 (S) | DRV8825 tilt |
 | AS5600 pan SDA / SCL / VCC | GPIO21 (S) / GPIO22 (S) / V del GPIO23 | AS5600 pan (+ GND a una G) |
 | AS5600 tilt SDA / SCL / VCC | GPIO18 (S) / GPIO19 (S) / V del GPIO5 | AS5600 tilt (+ GND a una G) |
+| Finales de carrera pan (cadena NC) | GPIO33 (S) | COM/NC tope− → COM/NC tope+ → G |
+| Finales de carrera tilt (cadena NC) | GPIO32 (S) | COM/NC tope− → COM/NC tope+ → G |
 | UART RX0 (GPIO3) | RX (S) | RPi pin 8 = GPIO14 (TXD) |
 | UART TX0 (GPIO1) | TX (S) | RPi pin 10 = GPIO15 (RXD) |
 | GND | G (fila del GPIO23) | RPi GND: **pin 6** (o 9, 14, 20, 25) |
@@ -104,6 +108,11 @@ El lado izquierdo de la placa lleva el eje pan, que conserva el mismo cableado d
   - En reposo el GPIO lee LOW. Si cualquiera de los dos topes se abre, o si se corta un cable, lee HIGH y el eje se detiene: es a prueba de fallas.
   - Qué tope se tocó lo indica el signo de θ.
   - El corte de ENABLE por hardware desde los topes (EA-5) queda para la PCB. Mañana la protección es sólo por software, con 3 ms de antirrebote más 1 ms de reacción.
+  - **Identificar COM, NO y NC antes de conectar** (los colores de los cables no son estándar):
+    multímetro en continuidad, sin pisar el tope, el par que pita es **COM + NC**; pisando la
+    palanca ese par se abre y pita el otro, que es **COM + NO**. El cable que aparece en los dos
+    pares es **COM**. Se usan sólo COM y NC; el NO se aísla y no se conecta.
+  - Un microswitch de 3 cables con sólo dos usados es lo correcto: el tercero es el NO.
 - **Bobinas:** con el multímetro, cada par de cables con pocos ohmios (1–5 Ω) es una bobina. A1–A2 es la bobina A y B1–B2 la bobina B.
 
 ## 5. Alimentación y orden de energizado
