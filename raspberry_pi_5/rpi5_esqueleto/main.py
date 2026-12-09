@@ -344,13 +344,13 @@ def lista_de_ajustes(a, P, con_camara):
         #* del objetivo sino del recorrido de la plataforma.
         Ajuste("barrido.activo", "Barrido al perder el objetivo", "Búsqueda", "bool", bool(P.barrido.activo),
                en_perfil=False,
-               ayuda="Si el objetivo no reaparece, la plataforma hace pasadas horizontales de lado a lado, "
-                     "de abajo hacia arriba, y vuelve al cero. Al ver algo se detiene a confirmarlo y, si es el "
-                     "objetivo, pasa a seguirlo. Desmarcado: queda quieta. "
+               ayuda="Si el objetivo no reaparece, la plataforma hace pasadas horizontales de lado a lado en "
+                     "el medio y arriba, y vuelve al cero. Cada barrido parte de cero. Al ver algo se detiene a "
+                     "confirmarlo y, si es el objetivo, pasa a seguirlo. Desmarcado: queda quieta. "
                      "Sólo barre con los motores habilitados y sin referencia manual."),
         Ajuste("barrido.vel_deg_s", "Velocidad del barrido", "Búsqueda", "float", float(P.barrido.vel_deg_s),
                2.0, 90.0, 1.0, "°/s", en_perfil=False,
-               ayuda="Más rápido acorta el recorrido (tres pasadas de 110° son ~20 s a 25 °/s) pero deja menos "
+               ayuda="Más rápido acorta el recorrido (dos pasadas de 110° son ~15 s a 25 °/s) pero deja menos "
                      "cuadros por grado para reconocer el objetivo, y con exposición larga la imagen sale movida."),
         Ajuste("barrido.paso_tilt_deg", "Separación entre pasadas", "Búsqueda", "float",
                float(P.barrido.paso_tilt_deg), 5.0, 50.0, 1.0, "°", en_perfil=False,

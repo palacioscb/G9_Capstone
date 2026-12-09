@@ -203,6 +203,8 @@ class Barrido:
     #* Pasadas horizontales (09-12-2026): separación máxima entre filas. El campo vertical de la
     #* cámara es ~52°, así que con 25° las pasadas se traslapan (±25° útiles -> 3 filas).
     paso_tilt_deg: float = 25.0
+    #* Fila más baja que se recorre (09-12-2026): 0° = el medio. La parte de abajo no se barre.
+    fila_baja_deg: float = 0.0
     #* Al ver algo válido el barrido se congela; si en este tiempo no vuelve a verse, sigue.
     t_confirmar_s: float = 0.5
 

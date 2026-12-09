@@ -123,6 +123,16 @@ pre { margin: 0; font-size: 12px; white-space: pre-wrap; color: var(--ink-2); ma
 .aj-row { display: grid; grid-template-columns: 1fr auto; gap: 3px 10px; align-items: center; margin-bottom: 10px; }
 .aj-row[hidden] { display: none; }
 #card-cand[hidden] { display: none; }
+/* Candidatas (09-12-2026): la tabla traía de 0 a 3 filas según el cuadro, así que la tarjeta
+   cambiaba de alto y corría todo lo de abajo. Ahora tiene SIEMPRE 3 filas (las que sobran van en
+   blanco), cada celda en una línea (lo que no cabe, con «…» y completo al pasar el mouse) y la
+   nota con alto fijo. */
+#card-cand { grid-column: span 2; }          /* 6 columnas no caben legibles en una tarjeta de ~210 px */
+#card-cand table { table-layout: fixed; font-size: 12px; }
+#card-cand th, #card-cand td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 3px 4px; }
+#cand tr { height: 1.9em; }
+#cand-nota { height: 4.2em; line-height: 1.4; overflow: hidden; display: -webkit-box;
+  -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
 .aj-row label { color: var(--ink-2); font-size: 13px; }
 .aj-row label .u { color: var(--muted); }
 .aj-row input[type=number], .aj-row select, #aj-nombre { background: var(--surface-2); color: var(--ink); border: 1px solid var(--ring);
@@ -217,7 +227,8 @@ pre { margin: 0; font-size: 12px; white-space: pre-wrap; color: var(--ink-2); ma
            en vez de sólo saber que no detectó. El alargamiento es el canal de excentricidad. -->
       <div class="card" id="card-cand" hidden><h2>Candidatas del cuadro</h2>
         <table>
-          <thead><tr><th>#</th><th>u, w [px]</th><th>Área</th><th>Plantilla</th><th>Dist.</th><th>Alarg.</th></tr></thead>
+          <colgroup><col style="width:8%"><col style="width:22%"><col style="width:14%"><col style="width:24%"><col style="width:16%"><col style="width:16%"></colgroup>
+          <thead><tr><th>#</th><th title="u, w [px]">u, w [px]</th><th>Área</th><th title="Plantilla">Plantilla</th><th title="Distancia">Dist.</th><th title="Alargamiento">Alarg.</th></tr></thead>
           <tbody id="cand"></tbody>
         </table>
         <div class="sub" id="cand-nota" style="margin-top:6px">—</div>
@@ -672,13 +683,18 @@ function tarjetas() {
     const v = (e.aj && e.aj.val) || {};
     const dmax = v[detAct + ".dist_max"], amax = v[detAct + ".alargamiento_max"];
     const col = ok => ok ? "var(--good)" : "var(--warning)";
-    $("cand").innerHTML = (e.cand || []).map((c, i) =>
+    //* Siempre CAND_FILAS filas (main.py publica a lo más 3): con menos candidatas, las que
+    //* faltan van en blanco, para que la tarjeta no cambie de alto entre cuadros.
+    const CAND_FILAS = 3, cs = (e.cand || []).slice(0, CAND_FILAS);
+    const filas = cs.map((c, i) =>
         `<tr><td class="num">${i + 1}</td>`
       + `<td class="num">${c.u.toFixed(0)}, ${c.w.toFixed(0)}</td>`
-      + `<td class="num">${c.area}</td><td>${c.forma || "—"}</td>`
+      + `<td class="num">${c.area}</td><td title="${c.forma || ""}">${c.forma || "—"}</td>`
       + `<td class="num" style="color:${col(dmax == null || c.dist <= dmax)}">${c.dist.toFixed(3)}</td>`
-      + `<td class="num" style="color:${col(amax == null || c.alarg <= amax)}">${c.alarg.toFixed(2)}</td></tr>`
-      ).join("") || '<tr><td colspan="6">sin figuras medidas en este cuadro</td></tr>';
+      + `<td class="num" style="color:${col(amax == null || c.alarg <= amax)}">${c.alarg.toFixed(2)}</td></tr>`);
+    if (!filas.length) filas.push('<tr><td colspan="6">sin figuras medidas en este cuadro</td></tr>');
+    while (filas.length < CAND_FILAS) filas.push('<tr><td colspan="6">&nbsp;</td></tr>');
+    $("cand").innerHTML = filas.join("");
     $("cand-nota").textContent = "Se acepta con distancia \u2264 " + (dmax == null ? "?" : (+dmax).toFixed(2))
       + " y alargamiento \u2264 " + (amax == null ? "?" : (+amax).toFixed(1))
       + ". Verde = dentro del umbral; ámbar = por eso se descartó.";

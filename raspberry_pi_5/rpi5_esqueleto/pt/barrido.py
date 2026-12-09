@@ -4,20 +4,20 @@ barrido.py — BARRIDO: patrón de búsqueda entre PÉRDIDA y BÚSQUEDA (CS-5, S
 Cuando el objetivo no reaparece en PÉRDIDA, antes de quedarse esperando en BÚSQUEDA la
 plataforma recorre su campo de recorrido por si el objetivo salió del cuadro.
 
-Recorrido (09-12-2026): pasadas HORIZONTALES de lado a lado, de abajo hacia arriba, y al final
-vuelta al cero (0°, 0°):
+Recorrido (09-12-2026): pasadas HORIZONTALES de lado a lado en el MEDIO y ARRIBA (la parte de
+abajo no se recorre), y al final vuelta al cero (0°, 0°):
 
-        fila 3  (t1)   ◄──────────────────────────────┐
+        arriba (t1)    ◄──────────────────────────────┐
                                                       │ sube
-        fila 2         ┌─────────────────────────────►┘
-                       │ sube
-        fila 1  (t0)   └◄──────────────────────────── ◄── parte en el extremo de pan más cercano
-                                                          a donde quedó la plataforma
+        medio  (0°)    ──────────────────────────────►┘
+                       ▲
+                       └── SIEMPRE parte aquí (extremo izquierdo de la fila del medio)
         ... y al final vuelta a (0°, 0°).
 
-#* Las filas quedan separadas a lo más `paso_tilt_deg` (por defecto 25°, con un campo vertical
-#* de la cámara de ~52°: las pasadas se traslapan). Con el recorrido útil de tilt de ±25° son
-#* tres filas: −25°, 0° y +25°.
+#* Las filas van desde `fila_baja_deg` (0° = el medio) hasta el límite útil de arriba, separadas
+#* a lo más `paso_tilt_deg` (25°; el campo vertical de la cámara es ~52°, así que se traslapan).
+#* Con el recorrido útil de tilt de ±25° son dos filas: 0° y +25°.
+#* Cada barrido parte de cero: mismo primer vértice, sin importar dónde quedó la plataforma.
 
 #* INTERRUPCIÓN (09-12-2026): apenas hay una detección válida, la referencia se CONGELA donde está
 #* la plataforma (no donde iba la referencia, que va adelantada). Con la cámara quieta la detección
@@ -25,7 +25,9 @@ vuelta al cero (0°, 0°):
 #* SEGUIMIENTO. Antes el barrido seguía andando: a 25 °/s la detección salía intermitente, el
 #* contador volvía a cero con cada cuadro perdido y el objetivo recién se adquiría al terminar el
 #* recorrido, ya quieta en el centro. Si en `t_confirmar_s` no vuelve a haber una detección
-#* válida (falsa alarma), el barrido sigue desde ahí hacia el mismo vértice.
+#* válida, el objetivo se perdió de nuevo: el recorrido REPARTE DE CERO (primer vértice), no
+#* retoma el tramo que tenía pendiente. El tope `max_s` sigue contando desde el primer inicio,
+#* así que una falsa detección repetida no lo deja barriendo para siempre.
 
 #* La referencia NO salta de vértice en vértice: avanza por el segmento a velocidad constante
 #* (vel_deg_s), que es lo que permite ver el objetivo de paso. Un salto haría que el eje
@@ -49,7 +51,6 @@ class Barrido:
     def __init__(self, pb, lim_pan, lim_tilt):
         self.pb = pb
         self.lim_pan, self.lim_tilt = lim_pan, lim_tilt
-        self.desde_izq = True
         self._fijar_campo()
         self.reiniciar()
 
@@ -62,6 +63,7 @@ class Barrido:
         self.pan = self._utiles(self.lim_pan, m)
         self.tilt = self._utiles(self.lim_tilt, m)
         self.paso_tilt = max(float(getattr(self.pb, "paso_tilt_deg", 25.0)), 1.0)
+        self.fila_baja = float(getattr(self.pb, "fila_baja_deg", 0.0))
 
     @staticmethod
     def _utiles(lim, margen):
@@ -70,8 +72,10 @@ class Barrido:
         return (0.0, 0.0) if a >= b else (a, b)
 
     def filas(self):
-        """Tilt de cada pasada horizontal, de abajo hacia arriba, separadas a lo más paso_tilt."""
+        """Tilt de cada pasada horizontal, desde fila_baja (el medio) hacia arriba, separadas a lo
+        más paso_tilt."""
         t0, t1 = self.tilt
+        t0 = _lim(self.fila_baja, t0, t1)        #* la parte de abajo no se recorre
         if t1 - t0 <= 1e-9:
             return [t0]
         n = int(math.ceil((t1 - t0) / self.paso_tilt - 1e-9)) + 1
@@ -79,9 +83,8 @@ class Barrido:
 
     def vertices(self):
         """Pasadas horizontales alternando el sentido, subiendo entre una y otra, y vuelta al
-        cero. La primera parte en el extremo de pan más cercano a donde estaba la plataforma."""
-        p0, p1 = self.pan
-        a, b = (p0, p1) if self.desde_izq else (p1, p0)
+        cero. Siempre parte en el extremo izquierdo de la fila más baja (el medio)."""
+        a, b = self.pan
         v = []
         for k, f in enumerate(self.filas()):
             ini, fin = (a, b) if k % 2 == 0 else (b, a)
@@ -98,13 +101,13 @@ class Barrido:
         self.t_vertice = None         # desde cuándo espera que la plataforma llegue al vértice
         self.t_det = None             # última detección válida mientras se barre (pausa)
         self.recorrido = 0.0          # grados recorridos por la referencia [°]
+        self.reinicios = 0            # veces que repartió de cero tras perder lo que vio
 
     def iniciar(self, t, pose):
         """Arranca desde donde está la plataforma (o desde el centro si no hay pose)."""
         self.reiniciar()
         self._fijar_campo()
         self.ref = (float(pose[0]), float(pose[1])) if pose else (0.0, 0.0)
-        self.desde_izq = self.ref[0] <= 0.0
         self.t0 = self.t_prev = t
 
     @property
@@ -138,7 +141,10 @@ class Barrido:
                     self.t0 += dt            # la pausa no cuenta para el tope de duración
                 self.t_vertice = None
                 return self.ref
-            self.t_det = None                # falsa alarma: sigue desde aquí, al mismo vértice
+            #* Se volvió a perder: el recorrido reparte de cero desde donde está la plataforma.
+            self.t_det = None
+            self.i = 0
+            self.reinicios += 1
 
         #! Tope de duración: si la plataforma no sigue la referencia (motores cortados, un eje
         #! trabado), el barrido no puede quedarse dando vueltas para siempre.
