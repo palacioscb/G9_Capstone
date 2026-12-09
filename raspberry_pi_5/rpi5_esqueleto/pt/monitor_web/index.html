@@ -122,6 +122,8 @@ pre { margin: 0; font-size: 12px; white-space: pre-wrap; color: var(--ink-2); ma
   padding: 4px 6px; font: inherit; font-size: 13px; font-variant-numeric: tabular-nums; }
 .md-fila input[type=number] { width: 76px; text-align: right; }
 .md-fila input[type=text] { width: 170px; }
+.md-fila select { background: var(--surface-2); color: var(--ink); border: 1px solid var(--ring); border-radius: 6px;
+  padding: 4px 6px; font: inherit; font-size: 13px; }
 .btn.pri { background: var(--s1); color: #fff; border-color: var(--s1); }
 .btn.paro { background: var(--critical); color: #fff; border-color: var(--critical); font-weight: 650; }
 /* Aviso accionable (03-12-2026): aparece arriba cuando hay algo que hacer, para no tener que
@@ -275,6 +277,23 @@ pre { margin: 0; font-size: 12px; white-space: pre-wrap; color: var(--ink-2); ma
           <label for="md-rtilt">tilt [°]</label><input id="md-rtilt" type="number" step="0.5" value="0">
           <button class="btn" id="md-ir" title="La plataforma va a ese ángulo y deja de seguir al objetivo">Ir</button></div>
         <div class="md-fila"><button class="btn" data-md="seguimiento">Volver al seguimiento</button><span id="md-manual">—</span></div>
+      </div>
+      <div class="md-g"><h3>Prueba con objetivo virtual</h3>
+        <div class="md-fila"><label for="md-pv-tipo">señal</label><select id="md-pv-tipo">
+            <option value="escalon">escalón</option><option value="cuadrada">cuadrada (0 ↔ A)</option>
+            <option value="seno">seno</option><option value="triangular">triangular (rampas)</option>
+            <option value="circulo">círculo (ambos ejes)</option></select>
+          <label for="md-pv-eje">eje</label><select id="md-pv-eje">
+            <option value="pan">pan</option><option value="tilt">tilt</option><option value="ambos">ambos</option></select></div>
+        <div class="md-fila"><label for="md-pv-modo">modo</label><select id="md-pv-modo"
+            title="consigna: θ_ref = objetivo, directo al ESP32 (lazo interno). cámara: el objetivo reemplaza a la detección y pasa por todo el seguimiento (predictor, ω_ff, latencia)">
+            <option value="consigna">consigna (PI del ESP32)</option><option value="camara">cámara (seguimiento completo)</option></select></div>
+        <div class="md-fila"><label for="md-pv-a">A [°]</label><input id="md-pv-a" type="number" step="0.5" value="10">
+          <label for="md-pv-f">f [Hz]</label><input id="md-pv-f" type="number" step="0.05" min="0" value="0.25">
+          <label for="md-pv-d">dur. [s]</label><input id="md-pv-d" type="number" step="1" min="1" value="8"></div>
+        <div class="md-fila"><button class="btn pri" id="md-pv-ir" title="Parte desde la posición actual. Graba sola un CSV con la etiqueta de la prueba">Iniciar prueba</button>
+          <button class="btn" data-md="detener_prueba">Detener prueba</button></div>
+        <div class="sub num" id="md-pv">Sin prueba en curso.</div>
       </div>
       <div class="md-g"><h3>Ganancias del PI</h3>
         <div class="md-fila"><b>pan</b><label for="md-kp-pan">Kp</label><input id="md-kp-pan" type="number" step="0.25" min="0">
@@ -684,6 +703,7 @@ function armarMando() {
   $("av-cero").addEventListener("click", () => {
     if (window.confirm("¿Fijar θ = 0 en la posición actual de los dos ejes?\n\nLos motores ya están cortados: centra la plataforma a mano antes de aceptar. El cero queda guardado en el ESP32.")) mdEnviar({accion: "cero"});
   });
+  $("md-pv-tipo").addEventListener("change", () => { if ($("md-pv-tipo").value === "circulo") $("md-pv-eje").value = "ambos"; });
   $("md-card").addEventListener("click", ev => {
     const b = ev.target.closest("button"); if (!b) return;
     if (b.dataset.md) mdEnviar({accion: b.dataset.md});
@@ -696,6 +716,11 @@ function armarMando() {
       if (pan === null || tilt === null) mdMsg("Escribe pan y tilt.", "warning"); else mdEnviar({accion: "referencia", pan, tilt});
     } else if (b.id === "md-cero") {
       if (window.confirm("¿Fijar el cero en la posición actual? Se cortan los motores y el cero queda guardado en el ESP32.")) mdEnviar({accion: "cero"});
+    } else if (b.id === "md-pv-ir") {
+      const amplitud = mdNum("md-pv-a"), frecuencia = mdNum("md-pv-f"), duracion = mdNum("md-pv-d");
+      if (amplitud === null || frecuencia === null || duracion === null) mdMsg("Escribe A, f y duración.", "warning");
+      else mdEnviar({accion: "prueba_virtual", tipo: $("md-pv-tipo").value, eje: $("md-pv-eje").value,
+                     modo: $("md-pv-modo").value, amplitud, frecuencia, duracion});
     } else if (b.id === "md-grabar") {
       const etiqueta = $("md-etq").value.trim();
       if (!etiqueta) mdMsg("Escribe una etiqueta para la grabación.", "warning"); else mdEnviar({accion: "grabar", etiqueta});
@@ -720,6 +745,9 @@ function sincronizarMando(m) {
     for (const e of ["pan", "tilt"]) if (g[e]) { $("md-kp-" + e).value = g[e][0]; $("md-ki-" + e).value = g[e][1]; }
     $("md-gan").textContent = "Vigentes en el ESP32: " + (["pan", "tilt"].filter(e => g[e]).map(e => `${e} Kp ${g[e][0]} · Ki ${g[e][1]}`).join("  |  ") || "aún no leídas (botón «Estado de sensores»)");
   }
+  const pv = m.prueba;
+  $("md-pv").textContent = pv ? `● ${pv.etiqueta}: ${pv.t.toFixed(1)} / ${pv.total.toFixed(1)} s (incluye 1 s quieto al inicio y al final)` : "Sin prueba en curso.";
+  $("md-pv").style.color = pv ? "var(--critical)" : "";
   const gr = m.grab || {};
   $("md-grab").textContent = gr.activa ? `● Grabando «${gr.etiqueta}»: ${gr.filas} filas (${(gr.filas / (CFG.fps || 80)).toFixed(0)} s)` : "Sin grabación en curso.";
   $("md-grab").style.color = gr.activa ? "var(--critical)" : "";

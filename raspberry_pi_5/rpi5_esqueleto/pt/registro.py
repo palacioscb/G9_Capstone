@@ -32,6 +32,9 @@ COLUMNAS = [
     #* conocen), 1 = referencia de prueba manual (no es seguimiento) y etiqueta del experimento
     #* que se está grabando. Con esto una sola corrida se puede separar por ganancias y por ω_ff.
     "kp_pan", "ki_pan", "kp_tilt", "ki_tilt", "manual", "experimento",
+    #* Prueba con objetivo virtual (09-12-2026, pt/objetivo_virtual.py): dónde está el objetivo
+    #* generado en el instante de exposición del cuadro (misma base que pan_med); vacío sin prueba.
+    "obj_v_pan", "obj_v_tilt",
 ]
 
 

@@ -30,10 +30,12 @@ import re
 import threading
 import time
 
+from .objetivo_virtual import TIPOS, EJES_PRUEBA, MODOS
+
 EJES = ("pan", "tilt")
 _ETIQUETA = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 
-#* acción -> argumentos: nombre -> ("eje",) | ("num", mín, máx) | ("etiqueta",)
+#* acción -> argumentos: nombre -> ("eje",) | ("num", mín, máx) | ("etiqueta",) | ("opcion", valores)
 #? Rangos de las ganancias: holgados a propósito, para poder explorar. La cota de estabilidad de
 #? pid_t_2 para pan es Kp < 284·ζ (con ζ = 0,05 supuesto, unos 14 1/s): pasarla hace oscilar el eje.
 ACCIONES = {
@@ -50,6 +52,12 @@ ACCIONES = {
     "seguimiento": {},               # fin de la referencia manual
     "grabar": {"etiqueta": ("etiqueta",)},
     "detener_grabacion": {},
+    #* Prueba con objetivo virtual (09-12-2026, pt/objetivo_virtual.py). El recorrido y la
+    #* velocidad pico se validan en el lazo, contra la posición de la plataforma al iniciar.
+    "prueba_virtual": {"tipo": ("opcion", TIPOS), "eje": ("opcion", EJES_PRUEBA), "modo": ("opcion", MODOS),
+                       "amplitud": ("num", -60.0, 60.0), "frecuencia": ("num", 0.0, 5.0),
+                       "duracion": ("num", 1.0, 120.0)},
+    "detener_prueba": {},
 }
 
 
@@ -79,6 +87,9 @@ class Mando:
             if regla[0] == "eje":
                 if v not in EJES:
                     return False, f"{nombre}: se esperaba 'pan' o 'tilt'"
+            elif regla[0] == "opcion":
+                if v not in regla[1]:
+                    return False, f"{nombre}: una de {list(regla[1])}"
             elif regla[0] == "etiqueta":
                 if not isinstance(v, str) or not _ETIQUETA.match(v):
                     return False, f"{nombre}: letras, números, '_' o '-' (máx. 32), sin espacios"
