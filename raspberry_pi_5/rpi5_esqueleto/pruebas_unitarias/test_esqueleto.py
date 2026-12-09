@@ -1827,65 +1827,6 @@ def test_mando_valida_la_prueba_virtual():
     assert m.validar({"accion": "detener_prueba"})[0]
 
 
-def test_forma_medicion_en_vivo_dice_que_etapa_falla():
-    """09-12-2026: DetectorForma.medida mide la figura principal en cada etapa aunque se descarte,
-    y anota la primera condición que no cumple (para ajustar los umbrales desde el tablero)."""
-    import cv2
-    from pt.deteccion import DetectorForma
-    from pt.formas import BancoDeFormas
-    Pp = Parametros()
-    d = DetectorForma(Pp.forma_ovni, BancoDeFormas())
-
-    def medir(dibujo):
-        im = np.full((480, 640), 150, np.uint8)
-        dibujo(im)
-        im = (im + np.random.default_rng(1).normal(0, 4, im.shape)).clip(0, 255).astype(np.uint8)
-        d.reiniciar()
-        return d.procesar(im, usar_ventana=False), d.medida
-
-    r, m = medir(lambda im: cv2.circle(im, (300, 240), 25, 60, -1))
-    assert r.valido and m["falla"] is None and m["forma"] == "circulo" and m["dist"] < 0.05
-    assert 1900 < m["area"] < 2200 and abs(m["u"] - 300) < 1 and m["contraste"] > Pp.forma_ovni.contraste_min
-    r, m = medir(lambda im: cv2.ellipse(im, (300, 240), (64, 8), 0, 0, 360, 60, -1))
-    assert not r.valido and m["falla"] == "alargamiento" and m["alarg"] > Pp.forma_ovni.alargamiento_max
-    assert m["dist"] is not None                       # se mide igual, aunque ya se haya descartado
-    r, m = medir(lambda im: cv2.circle(im, (300, 240), 25, 138, -1))
-    assert not r.valido and m["falla"] == "contraste" and m["pico"] < Pp.forma_ovni.contraste_min
-    r, m = medir(lambda im: cv2.circle(im, (300, 240), 5, 60, -1))      # área 80 px < 150
-    assert m["falla"] == "area" and m["area"] < Pp.forma_ovni.area_min
-
-
-def test_forma_sigue_al_acercar_y_alejar_sin_saltar_a_otra_figura():
-    """09-12-2026: al acercar o alejar el objeto su área cambia mucho (×9 en esta prueba). Mientras
-    se sigue manda la continuidad (rango de área y núcleo alrededor del tamaño anterior, ventana que
-    crece con el objeto), y una figura igual del fondo no le roba la detección."""
-    import cv2
-    import dataclasses
-    from pt.deteccion import DetectorForma
-    from pt.formas import BancoDeFormas
-    pf = dataclasses.replace(Parametros().forma_ovni, polaridad="oscuro", contraste_min=56, area_min=707,
-                             area_max=11320, tam_max_px=123, dist_max=0.06)
-    d = DetectorForma(pf, BancoDeFormas())
-    radios = [30] * 10 + list(np.linspace(30, 90, 120)) + list(np.linspace(90, 10, 160))
-    en_objeto = 0
-    for k, r in enumerate(radios):
-        im = np.full((480, 640), 150, np.uint8)
-        cv2.circle(im, (300, 240), int(r), 60, -1)
-        if k >= 10:
-            cv2.circle(im, (420, 240), 30, 60, -1)        # otra figura igual, a 120 px
-        im = (im + np.random.default_rng(k).normal(0, 4, im.shape)).clip(0, 255).astype(np.uint8)
-        res = d.procesar(im, usar_ventana=d.ultimo is not None)
-        if res.valido:
-            assert math.hypot(res.u - 300, res.w - 240) < 2, (k, r, res.u, res.w)    # nunca la otra
-            en_objeto += 1
-    assert en_objeto >= 0.97 * len(radios), en_objeto
-    #* Al adquirir de nuevo valen los límites del tablero: un objeto de área ×9 no se adquiere.
-    d.reiniciar()
-    im = np.full((480, 640), 150, np.uint8)
-    cv2.circle(im, (300, 240), 90, 60, -1)
-    assert not d.procesar(im, usar_ventana=False).valido
-
-
 def test_banda_muerta_quita_el_ciclo_limite():
     """09-12-2026: con el micropaso (0,1125°) más grueso que el AS5600 (0,088°), el PI sin banda
     muerta hace oscilar al eje quieto entre cuentas; con la banda de config.h queda quieto, con

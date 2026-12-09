@@ -282,12 +282,6 @@ def lista_de_ajustes(a, P, con_camara):
                    detector=nombre,
                    ayuda="El borde se toma donde el contraste cae a esta fracción de su máximo. Más bajo: las partes delgadas o desenfocadas "
                          "(alas de lejos) se conservan y la figura sale más gruesa. Más alto: más fina."),
-            Ajuste(f"{nombre}.cambio_area_max", "Cambio de tamaño máximo entre cuadros", "Detector", "float",
-                   float(pf.cambio_area_max), 0.0, 10.0, 0.1, "×", detector=nombre,
-                   ayuda="Mientras se sigue, se descarta una figura cuya área cambie más que este factor respecto de la "
-                         "detección anterior: es otra figura que se cruzó (al acercar o alejar el objeto, el área cambia "
-                         "de a poco). Si se usa para el ajuste de umbrales, entre varias se queda con la de tamaño más "
-                         "parecido. 0 = apagado."),
             Ajuste(f"{nombre}.abrir_frac", "Quitar lo delgado (palo)", "Detector", "float", float(pf.abrir_frac), 0.0, 0.30, 0.01,
                    detector=nombre,
                    ayuda="Borra lo más delgado que esta fracción de √área (el palo que sostiene al avión). 0 = no borra nada. "
@@ -809,11 +803,6 @@ class MonitorRed:
                 "cand": [{"u": round(u, 1), "w": round(w, 1), "area": int(ar), "forma": nom,
                           "dist": round(ds, 3), "alarg": round(min(al, 999.0), 2)}
                          for (u, w, ar, nom, ds, al) in (getattr(det, "diagnostico", None) or [])[:3]] or None,
-                #* Medición en vivo del detector por forma (09-12-2026): la figura principal de la
-                #* región (con el recorte, el objeto encerrado) medida en cada etapa, aunque se haya
-                #* descartado, y la primera condición que no cumplió. El tablero la muestra bajo la
-                #* imagen junto a cada umbral para ajustarlo con valores reales.
-                "medida": getattr(det, "medida", None),
             })
         if self.cada_imagen and c.k % self.cada_imagen == 0 and self.srv.quiere_imagen():
             self.srv.publicar_imagen(np.ascontiguousarray(c.img).copy())
