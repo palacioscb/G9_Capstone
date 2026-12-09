@@ -115,6 +115,7 @@ Consola a **921 600 baudios**: desde la RPi con `python3 -m serial.tools.miniter
 | `d` | descargar la captura en CSV (detiene los ejes mientras imprime) |
 | `k <eje> <Kp> <Ki>` | ganancias en caliente [1/s, 1/s²] |
 | `a <eje> <deg/s²>` | límite de aceleración del PI (0 = sin límite, sólo escalones chicos) |
+| `u <eje> <deg>` | banda muerta del error (por defecto 0,15°, `BANDA_MUERTA_DEG`; 0 = sin banda). Evita que el eje quieto oscile entre cuentas del AS5600. No queda guardada |
 | `v <eje> <deg/s>` | velocidad en lazo abierto (diagnóstico) |
 | `t <eje>` | prueba de signos y estimación de micropasos |
 | `m <N>` | micropasos del driver (1–32), guardado |

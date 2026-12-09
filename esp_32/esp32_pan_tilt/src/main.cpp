@@ -460,6 +460,7 @@ static void imprimirAyuda() {
     "#   d                descargar la captura (CSV)\n"
     "#   k <eje> <Kp> <Ki> cambiar ganancias en caliente\n"
     "#   a <eje> <deg/s2> limite de aceleracion del PI (0 = sin limite, solo escalones chicos)\n"
+    "#   u <eje> <deg>    banda muerta del error (0 = sin banda); no queda guardada\n"
     "#   v <eje> <deg/s>  velocidad en LAZO ABIERTO (diagnostico)\n"
     "#   t <eje>          prueba de signos y de micropasos (debe estar en RETENCION)\n"
     "#   z                cero en la posicion actual (deshabilitado); queda GUARDADO\n"
@@ -507,9 +508,9 @@ static void imprimirEstado() {
                  signoSensor[0], signoSensor[1], sensor[0].cero(), sensor[1].cero());
   for (uint8_t e = 0; e < N_EJES; e++) {
     salida->printf("#  %-4s med=%+8.3f ref=%+8.3f w=%+7.2f pasos=%+8.3f raw=%4d cero=%4d "
-                  "Kp=%.2f Ki=%.2f st=0x%02X i2c_err=%u EN=%d fin=%s\n",
+                  "Kp=%.2f Ki=%.2f bm=%.3f st=0x%02X i2c_err=%u EN=%d fin=%s\n",
                   EJES[e].nombre, ej[e].thetaMed, ej[e].refEff, ej[e].omegaCmd, ej[e].thetaPasos,
-                  sensor[e].raw(), sensor[e].cero(), ctl[e].kp(), ctl[e].ki(),
+                  sensor[e].raw(), sensor[e].cero(), ctl[e].kp(), ctl[e].ki(), ctl[e].bandaMuerta(),
                   sensor[e].estado(), sensor[e].erroresSeguidos(), pasos::habilitado(e),
                   !USAR_FINES_CARRERA ? "no_usado" : (finActivo(e) ? finCual(e) : "ok"));
   }
@@ -663,6 +664,12 @@ static void ejecutarLinea(char* linea) {
       if (atof(a2) <= 0.0f) aviso("%s: SIN limite de aceleracion. Usar solo con escalones chicos.", EJES[eje].nombre);
       else                  aviso("%s: alfa_max = %.1f deg/s2", EJES[eje].nombre, ctl[eje].aceleracionMax());
       break;
+    case 'u':
+      if (eje < 0 || !a2) { aviso("uso: u <eje> <deg>  (0 = sin banda muerta; ahora %.3f)", ctl[eje < 0 ? 0 : eje].bandaMuerta()); break; }
+      ctl[eje].bandaMuerta(atof(a2));
+      aviso("%s: banda muerta = %.3f deg%s", EJES[eje].nombre, ctl[eje].bandaMuerta(),
+            ctl[eje].bandaMuerta() > 0.0f ? "" : " (SIN banda: el eje quieto puede oscilar entre cuentas)");
+      break;
     case 'v':
       if (eje < 0 || !a2) { aviso("uso: v <eje> <deg/s>"); break; }
       if (estado == DESHABILITADO || estado == FALLA) { aviso("primero 'e 1'"); break; }
@@ -783,7 +790,8 @@ void setup() {
 
   for (uint8_t e = 0; e < N_EJES; e++) {
     const ConfigEje& c = EJES[e];
-    ctl[e].configurar(c.kp, c.ki, OMEGA_MAX_DPS, ALFA_MAX_DPS2, BANDA_INTEGRAL_DEG);
+    ctl[e].configurar(c.kp, c.ki, OMEGA_MAX_DPS, ALFA_MAX_DPS2, BANDA_INTEGRAL_DEG,
+                      BANDA_MUERTA_DEG, TAU_FUGA_INTEGRAL_S);
     const bool ok = sensor[e].iniciar(bus(e), c.pinSda, c.pinScl, signoSensor[e], ceroRaw[e]);
     ej[e].thetaMed = sensor[e].gradosEje();
     sincronizarPasos(e);

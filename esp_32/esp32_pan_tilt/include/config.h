@@ -138,6 +138,19 @@ constexpr float ALFA_MAX_DPS2  = 300.0f;   // α_max = 5,24 rad/s² (decisión d
 //* Simulado: el peor sobrepaso baja a 2,3° (escalones de 2 a 60°, ambos ejes y ambos juegos de
 //* ganancias). La prueba del modelo LINEAL de pid_t_2: 'a <eje> 0' y escalones de 2–4°.
 constexpr float BANDA_INTEGRAL_DEG = 5.0f;
+//* Banda muerta (09-12-2026): con |e| < BANDA_MUERTA_DEG el PI no actúa (ω_cmd = ω_ff) y el
+//* integrador se descarga con constante de tiempo TAU_FUGA_INTEGRAL_S.
+//* Por qué: con el eje quieto, tilt oscilaba entre −1 y +2 cuentas del AS5600 (≈ 0,26° p-p a
+//* ~4,5 Hz, ω_cmd cuadrada de ±1,9 °/s). El micropaso (0,1125° en 1/16) es más grueso que la
+//* resolución del sensor (0,088°), así que muchas veces no existe una posición del motor con
+//* e = 0 y el PI empuja de un lado a otro: ciclo límite por cuantización, no inestabilidad.
+//? 0,15° ≈ 1,7 cuentas: e = 0 o ±1 cuenta queda adentro; ±2 cuentas ya se corrige.
+//? La fuga lleva el integrador a cero con el eje quieto (con la planta ≈ 1/s, en reposo no hace
+//? falta integral). Cruces breves de la banda siguiendo una rampa casi no lo tocan.
+//? En caliente: 'u <eje> <deg>' (0 = sin banda, como antes del 09-12). No queda guardado.
+//! pt/modelo_eje.py (RPi) replica esto: cambiar allá también.
+constexpr float BANDA_MUERTA_DEG     = 0.15f;
+constexpr float TAU_FUGA_INTEGRAL_S  = 0.5f;
 
 //* Feedforward: entre dos consignas de la RPi (80 fps -> 12,5 ms) la referencia se
 //* extrapola con ω_ff durante como máximo este tiempo. Después queda congelada.

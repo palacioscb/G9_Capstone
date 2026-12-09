@@ -11,6 +11,17 @@ static inline float saturar(float x, float lim) {
 float ControlEje::paso(float ref, float med, float omegaFF, float dt) {
   error_ = ref - med;
 
+  //* Banda muerta (09-12-2026, config.h): cerca de e = 0 el PI no actúa. Sólo queda ω_ff (que
+  //* lleva el movimiento si se sigue un objetivo) con el mismo límite de aceleración, y el
+  //* integrador se descarga para que al salir de la banda no empuje con un valor viejo.
+  if (fabsf(error_) < bandaMuerta_) {
+    if (tauFuga_ > 0.0f) integ_ *= expf(-dt / tauFuga_);
+    const float uSat = saturar(omegaFF, omegaMax_);
+    omega_ += saturar(uSat - omega_, alfaMax_ * dt);
+    limitado_ = false;
+    return omega_;
+  }
+
   //* Separación del integrador: sólo se integra con |e| < banda. En un movimiento largo el
   //* integrador no acumula durante la aproximación (eso causaba el sobrepaso en pan).
   const float integCandidata = (fabsf(error_) < bandaIntegral_) ? integ_ + ki_ * error_ * dt : integ_;

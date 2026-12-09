@@ -303,7 +303,7 @@ def test_modelo_pid_t2_reproduce_polos_del_pdf():
 
 def test_modelo_escalon_converge():
     s = simular_escalon(PAN, 5, 6.25, 10.0, duracion_s=4.0, omega_max=math.inf, alfa_max=math.inf,
-                        cuantizar=False, banda_integral=math.inf)
+                        cuantizar=False, banda_integral=math.inf, banda_muerta=0.0)
     m = metricas_escalon(s.t, s.theta, 0.0, 10.0)
     assert abs(m["error_final_deg"]) < 0.05 and 5 < m["sobrepaso_pct"] < 25
 
@@ -1781,6 +1781,38 @@ def test_mando_valida_la_prueba_virtual():
     assert not m.validar({"accion": "prueba_virtual", "tipo": "seno", "eje": "pan", "modo": "camara",
                           "amplitud": 90, "frecuencia": 0.5, "duracion": 8})[0]
     assert m.validar({"accion": "detener_prueba"})[0]
+
+
+def test_banda_muerta_quita_el_ciclo_limite():
+    """09-12-2026: con el micropaso (0,1125°) más grueso que el AS5600 (0,088°), el PI sin banda
+    muerta hace oscilar al eje quieto entre cuentas; con la banda de config.h queda quieto, con
+    error < banda, y un seno con ω_ff se sigue igual."""
+    from pt.modelo_eje import ControlEje
+    res, up, dt = 360 / 4096, 1.8 / 16, 1e-3
+
+    def quieto(bm):
+        c = ControlEje(10, 25, banda_muerta=bm)
+        acc, meds = 0.3 / up, []
+        for k in range(6000):
+            med = round(round(acc) * up / res) * res
+            acc += c.paso(0.0, med, 0.0, dt) * dt / up
+            if k >= 2000:
+                meds.append(med)
+        return sum(1 for a, b in zip(meds, meds[1:]) if a != b), meds[-1]
+
+    cambios_sin, _ = quieto(0.0)
+    cambios_con, final = quieto(0.15)
+    assert cambios_sin > 100 and cambios_con == 0 and abs(final) < 0.15
+    #* Seguimiento con feedforward: la banda no lo degrada (error < banda + 1 cuenta).
+    c = ControlEje(10, 25)
+    th, err = 0.0, 0.0
+    for k in range(4000):
+        t = k * dt
+        ref, wff = 8 * math.sin(math.pi * t), 8 * math.pi * math.cos(math.pi * t)
+        th += c.paso(ref, round(th / res) * res, wff, dt) * dt
+        if t > 1:
+            err = max(err, abs(ref - th))
+    assert err < 0.15 + res, err
 
 
 if __name__ == "__main__":

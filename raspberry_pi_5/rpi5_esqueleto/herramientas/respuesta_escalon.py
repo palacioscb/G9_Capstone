@@ -113,7 +113,7 @@ def analizar(cab, datos, base: ParametrosEje, carpeta, nombre):
     dur = float(t[-1])
 
     lin = simular_escalon(base, kp, ki, esc, duracion_s=dur, omega_max=np.inf, alfa_max=np.inf,
-                          cuantizar=False, theta0=theta0, banda_integral=np.inf)
+                          cuantizar=False, theta0=theta0, banda_integral=np.inf, banda_muerta=0.0)
     fw = simular_escalon(base, kp, ki, esc, duracion_s=dur, omega_max=wmax, alfa_max=alfa,
                          cuantizar=True, theta0=theta0)
     z_aj, rms_aj = ajustar_zeta(t, med, theta0, esc, base, kp, ki, omega_max=wmax, alfa_max=alfa)

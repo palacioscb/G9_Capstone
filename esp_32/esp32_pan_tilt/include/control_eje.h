@@ -6,6 +6,8 @@
  *   P      = sign(e)·min(Kp·|e|, √(2·α_max·|e|))     (tope de frenado del término P)
  *   u      = ω_ff + P + Ki·∫e dt                     (C(s) = Kp + Ki/s, más feedforward;
  *                                                     el integrador sólo acumula con |e| < banda)
+ *   |e| < banda muerta  ->  u = ω_ff y el integrador se descarga (τ de fuga): el eje quieto no
+ *                           oscila entre cuentas del sensor (ciclo límite por cuantización)
  *   ω_sat  = sat(u, ±ω_max)
  *   ω_cmd  = ω_cmd_anterior + sat(ω_sat − ω_cmd_anterior, ±α_max·dt)
  *
@@ -22,9 +24,14 @@
 
 class ControlEje {
  public:
-  void configurar(float kp, float ki, float omegaMax, float alfaMax, float bandaIntegral) {
+  void configurar(float kp, float ki, float omegaMax, float alfaMax, float bandaIntegral,
+                  float bandaMuerta = 0.0f, float tauFuga = 0.0f) {
     kp_ = kp; ki_ = ki; omegaMax_ = omegaMax; alfaMax_ = alfaMax; bandaIntegral_ = bandaIntegral;
+    bandaMuerta_ = bandaMuerta; tauFuga_ = tauFuga;
   }
+  //* Banda muerta del error [°]. 0 = sin banda (la ley de antes del 09-12-2026).
+  void bandaMuerta(float b) { bandaMuerta_ = (b > 0.0f) ? b : 0.0f; }
+  float bandaMuerta() const { return bandaMuerta_; }
   void ganancias(float kp, float ki) { kp_ = kp; ki_ = ki; }
   //* α_max en °/s². Un valor ≤ 0 quita el límite (sólo para validar el modelo LINEAL con
   //* escalones chicos: un salto grande de ω sin rampa puede hacer perder pasos).
@@ -46,6 +53,7 @@ class ControlEje {
 
  private:
   float kp_ = 0, ki_ = 0, omegaMax_ = 0, alfaMax_ = 0, bandaIntegral_ = 1e9f;
+  float bandaMuerta_ = 0, tauFuga_ = 0;
   float integ_ = 0, omega_ = 0, error_ = 0;
   bool  limitado_ = false;
 };
