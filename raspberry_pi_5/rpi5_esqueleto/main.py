@@ -226,7 +226,8 @@ def lista_de_ajustes(a, P, con_camara):
         Ajuste("detector", "Detector", "Objetivo", "opcion", a.detector, opciones=DETECTORES,
                ayuda="rojo = láser; luz = flash; avion = avión por forma; ovni = objeto circular por forma; "
                      "avion_rojo = avión por color; brillo = pico de brillo (original). "
-                     "Al cambiarlo se aplica el perfil de ese objetivo (cámara, umbrales y predictor)."),
+                     "Al cambiarlo se aplica el perfil de ese objetivo (cámara, umbrales y predictor). "
+                     "El detector es sólo el algoritmo; el perfil (arriba) es el juego completo guardado."),
         Ajuste("rojo.v_umbral", "Umbral de rojo (plano V)", "Detector", "int", P.deteccion_roja.v_umbral, 129, 255, 1,
                detector="rojo", ayuda="128 = neutro, 255 = rojo puro."),
         Ajuste("rojo.y_min", "Brillo mínimo (plano Y)", "Detector", "int", P.deteccion_roja.y_min, 0, 255, 1,
