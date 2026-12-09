@@ -73,10 +73,13 @@ def _sat(x, lim):
 
 
 class ControlEje:
-    def __init__(self, kp, ki, omega_max=180.0, alfa_max=300.0, banda_integral=5.0):
+    def __init__(self, kp, ki, omega_max=180.0, alfa_max=300.0, banda_integral=5.0,
+                 banda_muerta=0.15, tau_fuga=0.5):
         self.kp, self.ki = kp, ki
         self.omega_max, self.alfa_max = omega_max, alfa_max
         self.banda_integral = banda_integral          # BANDA_INTEGRAL_DEG de config.h
+        self.banda_muerta = banda_muerta              # BANDA_MUERTA_DEG (09-12-2026); 0 = sin banda
+        self.tau_fuga = tau_fuga                      # TAU_FUGA_INTEGRAL_S
         self.reiniciar()
 
     def reiniciar(self, omega_actual=0.0):
@@ -84,6 +87,14 @@ class ControlEje:
 
     def paso(self, ref, med, omega_ff, dt):
         self.error = ref - med
+        if abs(self.error) < self.banda_muerta:
+            #* Banda muerta, igual que control_eje.cpp: sólo ω_ff, integrador con fuga.
+            if self.tau_fuga > 0:
+                self.integ *= math.exp(-dt / self.tau_fuga)
+            u_sat = _sat(omega_ff, self.omega_max)
+            self.omega = self.omega + _sat(u_sat - self.omega, self.alfa_max * dt)
+            self.limitado = False
+            return self.omega
         integ_cand = self.integ + self.ki * self.error * dt if abs(self.error) < self.banda_integral else self.integ
         # Tope de frenado sobre el término P (igual que el firmware): |P| ≤ √(2·α·|e|)
         p = self.kp * self.error
@@ -142,14 +153,15 @@ class Simulacion:
 
 
 def simular_escalon(p: ParametrosEje, kp, ki, escalon_deg, duracion_s=3.0, Ts=1e-3,
-                    omega_max=180.0, alfa_max=300.0, cuantizar=True, theta0=0.0, banda_integral=5.0):
+                    omega_max=180.0, alfa_max=300.0, cuantizar=True, theta0=0.0, banda_integral=5.0,
+                    banda_muerta=0.15):
     """Respuesta al escalón del eje con el PI del firmware a 1/Ts Hz.
 
-    omega_max = alfa_max = banda_integral = math.inf da el modelo LINEAL de pid_t_2.
+    omega_max = alfa_max = banda_integral = math.inf y banda_muerta = 0 da el modelo LINEAL de pid_t_2.
     cuantizar=True redondea la medición a la resolución del AS5600 (0,088°).
     """
     Ad, Bd = discretizar(p, Ts)
-    ctl = ControlEje(kp, ki, omega_max, alfa_max, banda_integral)
+    ctl = ControlEje(kp, ki, omega_max, alfa_max, banda_integral, banda_muerta)
     n = int(round(duracion_s / Ts))
     x = np.array([theta0, 0.0, theta0])
     ref = theta0 + escalon_deg

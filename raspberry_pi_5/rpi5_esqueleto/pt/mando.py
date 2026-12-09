@@ -35,7 +35,7 @@ from .objetivo_virtual import TIPOS, EJES_PRUEBA, MODOS
 EJES = ("pan", "tilt")
 _ETIQUETA = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 
-#* acción -> argumentos: nombre -> ("eje",) | ("num", mín, máx) | ("etiqueta",) | ("opcion", valores)
+#* acción -> argumentos: nombre -> ("eje",) | ("num", mín, máx) | ("etiqueta",) | ("opcion", valores) | ("bool",)
 #? Rangos de las ganancias: holgados a propósito, para poder explorar. La cota de estabilidad de
 #? pid_t_2 para pan es Kp < 284·ζ (con ζ = 0,05 supuesto, unos 14 1/s): pasarla hace oscilar el eje.
 ACCIONES = {
@@ -58,7 +58,15 @@ ACCIONES = {
                        "amplitud": ("num", -60.0, 60.0), "frecuencia": ("num", 0.0, 5.0),
                        "duracion": ("num", 1.0, 120.0)},
     "detener_prueba": {},
+    #* Protecciones y límites del ESP32 (09-12-2026). Viajan por la trama CONFIG, sin pausar el
+    #* enlace. Los límites quedan guardados en el ESP32; las protecciones vuelven todas al reiniciarlo.
+    #! No son desactivables el sensor, nFAULT ni el watchdog del enlace (ver config.h del firmware).
+    "protecciones": {"topes_pan": ("bool",), "topes_tilt": ("bool",), "limites": ("bool",), "pasos": ("bool",)},
+    "limites": {"pan_min": ("num", -90.0, 90.0), "pan_max": ("num", -90.0, 90.0),
+                "tilt_min": ("num", -90.0, 90.0), "tilt_max": ("num", -90.0, 90.0)},
 }
+#* Recorrido mínimo por eje al fijar límites (igual que LIM_RECORRIDO_MIN_DEG del firmware).
+RECORRIDO_MIN_DEG = 2.0
 
 
 class Mando:
@@ -93,6 +101,9 @@ class Mando:
             elif regla[0] == "etiqueta":
                 if not isinstance(v, str) or not _ETIQUETA.match(v):
                     return False, f"{nombre}: letras, números, '_' o '-' (máx. 32), sin espacios"
+            elif regla[0] == "bool":
+                if not isinstance(v, bool):
+                    return False, f"{nombre}: se esperaba true o false"
             else:
                 #! bool es subclase de int en Python: se descarta aparte para que true no valga 1.
                 if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
@@ -102,6 +113,10 @@ class Mando:
                     return False, f"{nombre}: fuera de rango [{lo:g}, {hi:g}]"
                 v = float(v)
             args[nombre] = v
+        if accion == "limites":
+            for e in EJES:
+                if args[f"{e}_max"] - args[f"{e}_min"] < RECORRIDO_MIN_DEG:
+                    return False, f"{e}: el mínimo debe quedar al menos {RECORRIDO_MIN_DEG:g}° bajo el máximo"
         return True, (accion, args)
 
     def pedir(self, pedido, origen=""):

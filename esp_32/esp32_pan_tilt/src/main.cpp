@@ -99,6 +99,18 @@ static uint32_t tUltTramaMs = 0, tUltConsignaMs = 0;
 static bool     huboTrama = false;
 static uint8_t  seqConsigna = 0, seqTx = 0;
 
+//* Límites de recorrido VIGENTES (09-12-2026). Parten de EJES (config.h) y se cambian desde el
+//* tablero (trama CONFIG) o con 'l'. Quedan guardados en la memoria (lmin0, lmax0, lmin1, lmax1).
+static float   limMin[N_EJES] = {EJES[0].limMinDeg, EJES[1].limMinDeg};
+static float   limMax[N_EJES] = {EJES[0].limMaxDeg, EJES[1].limMaxDeg};
+static bool    limGuardados = false;           // los vigentes vienen de la memoria, no de config.h
+//* Protecciones activas (bits PROT_* de config.h). NO se guardan: al arrancar, todas activas.
+static uint8_t protecciones = PROT_TODAS;
+static uint32_t tUltConfigMs = 0;              // último envío de CONFIG_ESP a la RPi
+static inline bool topesActivos(uint8_t e) {
+  return (protecciones & (e == EJE_PAN ? PROT_TOPES_PAN : PROT_TOPES_TILT)) != 0;
+}
+
 // Tiempos del lazo
 static uint32_t tUltCtlUs = 0, tUltTelemetriaUs = 0, tUltImanMs = 0;
 static uint32_t tMedUs = 0;                 // instante de la última lectura de sensores (telemetría)
@@ -248,14 +260,18 @@ static bool rearmarYHabilitar() {
       aviso("no se habilita: nFAULT activo en %s", EJES[e].nombre);
       return false;
     }
-    if (finActivo(e)) {
+    //* Topes y límites sólo se revisan si su protección está activa (se pueden apagar desde el
+    //* tablero, por ejemplo para alejar el eje de un tope con un microswitch dañado).
+    if (topesActivos(e) && finActivo(e)) {
       aviso("no se habilita: final de carrera de %s, tope %s, activo (o cable cortado). Alejar el eje a mano.",
             EJES[e].nombre, finCual(e));
       return false;
     }
     const ConfigEje& c = EJES[e];
-    if (ej[e].thetaMed < c.limMinDeg - MARGEN_LIMITE_DEG || ej[e].thetaMed > c.limMaxDeg + MARGEN_LIMITE_DEG) {
-      aviso("no se habilita: %s fuera de limites (%.2f deg). Moverlo a mano.", c.nombre, ej[e].thetaMed);
+    if ((protecciones & PROT_LIMITES) &&
+        (ej[e].thetaMed < limMin[e] - MARGEN_LIMITE_DEG || ej[e].thetaMed > limMax[e] + MARGEN_LIMITE_DEG)) {
+      aviso("no se habilita: %s fuera de limites (%.2f deg, limites [%.1f, %.1f]). Moverlo a mano.",
+            c.nombre, ej[e].thetaMed, limMin[e], limMax[e]);
       return false;
     }
   }
@@ -322,17 +338,18 @@ static void pasoControl(float dt, uint32_t ahoraUs) {
       sincronizarPasos(e);
       if (!energizado) continue;
     }
-    if (ej[e].thetaMed < c.limMinDeg - MARGEN_LIMITE_DEG || ej[e].thetaMed > c.limMaxDeg + MARGEN_LIMITE_DEG) {
+    if ((protecciones & PROT_LIMITES) &&
+        (ej[e].thetaMed < limMin[e] - MARGEN_LIMITE_DEG || ej[e].thetaMed > limMax[e] + MARGEN_LIMITE_DEG)) {
       declararFalla(bitLimite(e), "%s fuera de limites: %.2f deg", c.nombre, ej[e].thetaMed);
     }
     //* Final de carrera físico: misma falla de límite (bit compartido), con su propio mensaje.
-    finCuenta[e] = finActivo(e) ? (uint8_t)(finCuenta[e] < 255 ? finCuenta[e] + 1 : 255) : 0;
+    finCuenta[e] = (topesActivos(e) && finActivo(e)) ? (uint8_t)(finCuenta[e] < 255 ? finCuenta[e] + 1 : 255) : 0;
     if (finCuenta[e] >= FIN_ANTIRREBOTE_MS) {
       declararFalla(bitLimite(e), "FINAL DE CARRERA %s, tope %s (theta %.2f deg)", c.nombre,
                     finCual(e), ej[e].thetaMed);
     }
     //* Pérdida de pasos (ACT-5): lo que dicen los pasos emitidos contra lo que mide el sensor.
-    if (fabsf(ej[e].thetaPasos - ej[e].thetaMed) > umbralPerdida(e)) {
+    if ((protecciones & PROT_PASOS) && fabsf(ej[e].thetaPasos - ej[e].thetaMed) > umbralPerdida(e)) {
       declararFalla(F_PASOS, "perdida de pasos en %s: pasos %.2f vs sensor %.2f deg",
                     c.nombre, ej[e].thetaPasos, ej[e].thetaMed);
     }
@@ -350,7 +367,6 @@ static void pasoControl(float dt, uint32_t ahoraUs) {
 
   // ---- Ley de control por eje ----------------------------------------------------------
   for (uint8_t e = 0; e < N_EJES; e++) {
-    const ConfigEje& c = EJES[e];
     float omega = 0.0f;
 
     if (estado == RETENCION || estado == LAZO) {
@@ -359,7 +375,7 @@ static void pasoControl(float dt, uint32_t ahoraUs) {
       const bool extrapola = edad < EXTRAPOLACION_MAX_S;
       float ref = ej[e].ref + (extrapola ? ej[e].omegaFF * edad : ej[e].omegaFF * EXTRAPOLACION_MAX_S);
       float ff  = extrapola ? ej[e].omegaFF : 0.0f;
-      const float refLim = limitar(ref, c.limMinDeg, c.limMaxDeg);
+      const float refLim = limitar(ref, limMin[e], limMax[e]);
       if (refLim != ref) ff = 0.0f;                //! en el límite no se empuja con feedforward
       ej[e].refEff = refLim;
       omega = ctl[e].paso(refLim, ej[e].thetaMed, ff, dt);
@@ -386,6 +402,99 @@ static void pasoControl(float dt, uint32_t ahoraUs) {
       aviso("captura lista (%u muestras). Escribe 'd' para descargarla.", capturaN);
     }
   }
+}
+
+// ============================================================================
+//* CONFIGURACIÓN EN CALIENTE (09-12-2026): protecciones y límites de recorrido
+// ============================================================================
+//* Llega por la trama CONFIG (tablero) o por la consola ('f' y 'l'). Lo vigente vuelve a la
+//* RPi en CONFIG_ESP: así el tablero muestra lo que el ESP32 de verdad tiene, no lo pedido.
+static const char* const NOMBRE_PROT[] = {"topes_pan", "topes_tilt", "limites", "pasos"};
+
+static void avisarProtecciones(const char* origen) {
+  char buf[64] = "";
+  for (uint8_t i = 0; i < 4; i++) {
+    if (!(protecciones & (1u << i))) {
+      strncat(buf, buf[0] ? ", " : "", sizeof(buf) - strlen(buf) - 1);
+      strncat(buf, NOMBRE_PROT[i], sizeof(buf) - strlen(buf) - 1);
+    }
+  }
+  if (buf[0]) aviso("PROTECCIONES APAGADAS (%s): %s. Al reiniciar vuelven todas.", origen, buf);
+  else        aviso("protecciones: todas activas (%s)", origen);
+}
+
+static void aplicarProtecciones(uint8_t nuevas, const char* origen) {
+  nuevas &= PROT_TODAS;
+  if (nuevas == protecciones) return;
+  //* Al volver a activar la de pasos, el conteo parte desde lo que mide el sensor: mientras
+  //* estuvo apagada pudo acumular diferencia y saltaría al tiro.
+  if ((nuevas & PROT_PASOS) && !(protecciones & PROT_PASOS)) {
+    for (uint8_t e = 0; e < N_EJES; e++) sincronizarPasos(e);
+  }
+  protecciones = nuevas;
+  for (uint8_t e = 0; e < N_EJES; e++) if (!topesActivos(e)) finCuenta[e] = 0;
+  avisarProtecciones(origen);
+}
+
+//* Valida un par de límites. Devuelve nullptr si sirve, o el motivo del rechazo.
+static const char* validarLimites(uint8_t e, float lo, float hi) {
+  if (!isfinite(lo) || !isfinite(hi)) return "valor no numerico";
+  if (lo < -LIM_ABS_DEG || hi > LIM_ABS_DEG) return "fuera de +-90 deg";
+  if (hi - lo < LIM_RECORRIDO_MIN_DEG) return "el minimo debe quedar bajo el maximo (2 deg o mas)";
+  //! Energizado y con la protección de límites activa, un límite que deja el eje afuera
+  //! declararía la falla en el período siguiente: se pide moverlo antes.
+  const bool energizado = (estado == RETENCION || estado == LAZO || estado == ABIERTO);
+  if (energizado && (protecciones & PROT_LIMITES) &&
+      (ej[e].thetaMed < lo - MARGEN_LIMITE_DEG || ej[e].thetaMed > hi + MARGEN_LIMITE_DEG)) {
+    return "el eje quedaria fuera de los limites nuevos: moverlo antes o cortar los motores";
+  }
+  return nullptr;
+}
+
+static void guardarLimites(uint8_t e, float lo, float hi) {
+  limMin[e] = lo;
+  limMax[e] = hi;
+  const char kmin[6] = {'l', 'm', 'i', 'n', (char)('0' + e), 0}, kmax[6] = {'l', 'm', 'a', 'x', (char)('0' + e), 0};
+  ajustes.putFloat(kmin, lo);
+  ajustes.putFloat(kmax, hi);
+  limGuardados = true;
+}
+
+static void enviarConfig() {
+  uint8_t c[proto::LARGO_CONFIG_ESP];
+  c[0] = protecciones;
+  proto::ponerF32(c + 1,  limMin[EJE_PAN]);
+  proto::ponerF32(c + 5,  limMax[EJE_PAN]);
+  proto::ponerF32(c + 9,  limMin[EJE_TILT]);
+  proto::ponerF32(c + 13, limMax[EJE_TILT]);
+  c[17] = limGuardados ? 1 : 0;
+  uint8_t trama[7 + proto::LARGO_CONFIG_ESP];
+  const size_t n = proto::armar(trama, seqTx++, proto::CONFIG_ESP, c, sizeof(c));
+  enlace->s->write(trama, n);
+  tUltConfigMs = millis();
+}
+
+//* Trama CONFIG con carga: protecciones + límites de los dos ejes. Los límites se aplican sólo
+//* si cambiaron y si los dos pares son válidos (todo o nada).
+static void aplicarConfig(const uint8_t* carga) {
+  aplicarProtecciones(carga[0], "tablero");
+  float v[4];
+  for (uint8_t i = 0; i < 4; i++) v[i] = proto::leerF32(carga + 1 + 4 * i);
+  bool cambia = false;
+  for (uint8_t e = 0; e < N_EJES; e++) {
+    if (v[2 * e] != limMin[e] || v[2 * e + 1] != limMax[e]) cambia = true;
+  }
+  if (!cambia) return;
+  for (uint8_t e = 0; e < N_EJES; e++) {
+    const char* malo = validarLimites(e, v[2 * e], v[2 * e + 1]);
+    if (malo) {
+      aviso("limites NO cambiados: %s [%.1f, %.1f]: %s", EJES[e].nombre, v[2 * e], v[2 * e + 1], malo);
+      return;
+    }
+  }
+  for (uint8_t e = 0; e < N_EJES; e++) guardarLimites(e, v[2 * e], v[2 * e + 1]);
+  aviso("limites GUARDADOS: pan [%.1f, %.1f] tilt [%.1f, %.1f] deg",
+        limMin[EJE_PAN], limMax[EJE_PAN], limMin[EJE_TILT], limMax[EJE_TILT]);
 }
 
 // ============================================================================
@@ -433,6 +542,9 @@ static void procesarTrama(const proto::Receptor& rx) {
       if (estado != LAZO) irA(LAZO, "consigna del enlace");
     }
     //* En DESHABILITADO o FALLA las consignas se ignoran: hace falta CMD_HABILITAR.
+  } else if (rx.tipo == proto::CONFIG && (rx.largo == 0 || rx.largo == proto::LARGO_CONFIG)) {
+    if (rx.largo == proto::LARGO_CONFIG) aplicarConfig(rx.carga);
+    enviarConfig();                                //* responde siempre con lo vigente
   } else if (rx.tipo == proto::COMANDO && rx.largo == 1) {
     switch (rx.carga[0]) {
       case proto::CMD_HABILITAR:    rearmarYHabilitar(); break;
@@ -460,11 +572,15 @@ static void imprimirAyuda() {
     "#   d                descargar la captura (CSV)\n"
     "#   k <eje> <Kp> <Ki> cambiar ganancias en caliente\n"
     "#   a <eje> <deg/s2> limite de aceleracion del PI (0 = sin limite, solo escalones chicos)\n"
+    "#   u <eje> <deg>    banda muerta del error (0 = sin banda); no queda guardada\n"
     "#   v <eje> <deg/s>  velocidad en LAZO ABIERTO (diagnostico)\n"
     "#   t <eje>          prueba de signos y de micropasos (debe estar en RETENCION)\n"
     "#   z                cero en la posicion actual (deshabilitado); queda GUARDADO\n"
     "#   m <N>            micropasos del driver: 1 2 4 8 16 32 (deshabilitado); queda GUARDADO\n"
     "#   i <eje> motor|sensor  invertir signo (deshabilitado); queda GUARDADO\n"
+    "#   l [<eje> <min> <max>]  ver | fijar limites de recorrido [deg]; queda GUARDADO\n"
+    "#   f [<prot> 0|1]   ver | apagar/activar protecciones: topes_pan topes_tilt limites pasos todas\n"
+    "#                    (no se guardan: al reiniciar vuelven todas)\n"
     "#   b borrar         borrar los ajustes guardados (vuelve a config.h)\n"
     "#   j                barrido de los dos buses I2C (diagnostico del AS5600)\n"
     "#   p                estado        ?  esta ayuda"));
@@ -505,11 +621,16 @@ static void imprimirEstado() {
   salida->printf("# micropasos 1/%u (%.4f deg/paso) | signoMotor pan %+d tilt %+d | signoSensor pan %+d tilt %+d"
                  " | ceroRaw pan %d tilt %d\n", micropasos, gradosPorMicropaso(), signoMotor[0], signoMotor[1],
                  signoSensor[0], signoSensor[1], sensor[0].cero(), sensor[1].cero());
+  salida->printf("# limites pan [%.1f, %.1f] tilt [%.1f, %.1f] deg (%s) | protecciones 0x%02X:"
+                 " topes_pan=%d topes_tilt=%d limites=%d pasos=%d\n",
+                 limMin[0], limMax[0], limMin[1], limMax[1], limGuardados ? "guardados" : "config.h", protecciones,
+                 !!(protecciones & PROT_TOPES_PAN), !!(protecciones & PROT_TOPES_TILT),
+                 !!(protecciones & PROT_LIMITES), !!(protecciones & PROT_PASOS));
   for (uint8_t e = 0; e < N_EJES; e++) {
     salida->printf("#  %-4s med=%+8.3f ref=%+8.3f w=%+7.2f pasos=%+8.3f raw=%4d cero=%4d "
-                  "Kp=%.2f Ki=%.2f st=0x%02X i2c_err=%u EN=%d fin=%s\n",
+                  "Kp=%.2f Ki=%.2f bm=%.3f st=0x%02X i2c_err=%u EN=%d fin=%s\n",
                   EJES[e].nombre, ej[e].thetaMed, ej[e].refEff, ej[e].omegaCmd, ej[e].thetaPasos,
-                  sensor[e].raw(), sensor[e].cero(), ctl[e].kp(), ctl[e].ki(),
+                  sensor[e].raw(), sensor[e].cero(), ctl[e].kp(), ctl[e].ki(), ctl[e].bandaMuerta(),
                   sensor[e].estado(), sensor[e].erroresSeguidos(), pasos::habilitado(e),
                   !USAR_FINES_CARRERA ? "no_usado" : (finActivo(e) ? finCual(e) : "ok"));
   }
@@ -623,7 +744,7 @@ static void ejecutarLinea(char* linea) {
       fuente = CONSOLA;
       if (estado == ABIERTO) irA(RETENCION, "consola");
       const float destino = (cmd[0] == 'g') ? ej[eje].thetaMed + x : x;
-      ej[eje].ref = limitar(destino, c.limMinDeg, c.limMaxDeg);
+      ej[eje].ref = limitar(destino, limMin[eje], limMax[eje]);
       ej[eje].omegaFF = 0.0f;
       ej[eje].tRefUs = micros();
       irA(LAZO, "referencia por consola");
@@ -662,6 +783,12 @@ static void ejecutarLinea(char* linea) {
       ctl[eje].aceleracionMax(atof(a2));
       if (atof(a2) <= 0.0f) aviso("%s: SIN limite de aceleracion. Usar solo con escalones chicos.", EJES[eje].nombre);
       else                  aviso("%s: alfa_max = %.1f deg/s2", EJES[eje].nombre, ctl[eje].aceleracionMax());
+      break;
+    case 'u':
+      if (eje < 0 || !a2) { aviso("uso: u <eje> <deg>  (0 = sin banda muerta; ahora %.3f)", ctl[eje < 0 ? 0 : eje].bandaMuerta()); break; }
+      ctl[eje].bandaMuerta(atof(a2));
+      aviso("%s: banda muerta = %.3f deg%s", EJES[eje].nombre, ctl[eje].bandaMuerta(),
+            ctl[eje].bandaMuerta() > 0.0f ? "" : " (SIN banda: el eje quieto puede oscilar entre cuentas)");
       break;
     case 'v':
       if (eje < 0 || !a2) { aviso("uso: v <eje> <deg/s>"); break; }
@@ -710,9 +837,36 @@ static void ejecutarLinea(char* linea) {
             signoMotor[eje], signoSensor[eje], EJES[eje].nombre);
       break;
     }
+    case 'l': {
+      if (eje < 0) {
+        aviso("limites pan [%.1f, %.1f] tilt [%.1f, %.1f] deg (%s). Uso: l <eje> <min> <max>",
+              limMin[0], limMax[0], limMin[1], limMax[1], limGuardados ? "guardados" : "config.h");
+        break;
+      }
+      if (!a2 || !a3) { aviso("uso: l <eje> <min> <max>"); break; }
+      const float lo = atof(a2), hi = atof(a3);
+      const char* malo = validarLimites(eje, lo, hi);
+      if (malo) { aviso("limites NO cambiados: %s", malo); break; }
+      guardarLimites(eje, lo, hi);
+      aviso("limites %s = [%.1f, %.1f] deg, GUARDADOS", EJES[eje].nombre, lo, hi);
+      if (enlaceActivo()) enviarConfig();
+      break;
+    }
+    case 'f': {
+      if (!a1) { avisarProtecciones("consola"); aviso("uso: f <topes_pan|topes_tilt|limites|pasos|todas> 0|1"); break; }
+      uint8_t bits = 0;
+      for (uint8_t i = 0; i < 4; i++) if (!strcmp(a1, NOMBRE_PROT[i])) bits = (uint8_t)(1u << i);
+      if (!strcmp(a1, "todas")) bits = PROT_TODAS;
+      if (!bits || !a2) { aviso("uso: f <topes_pan|topes_tilt|limites|pasos|todas> 0|1"); break; }
+      aplicarProtecciones(atoi(a2) ? (uint8_t)(protecciones | bits) : (uint8_t)(protecciones & ~bits), "consola");
+      if (enlaceActivo()) enviarConfig();
+      break;
+    }
     case 'b':
       if (!a1 || strcmp(a1, "borrar")) { aviso("uso: b borrar"); break; }
       ajustes.clear();
+      for (uint8_t e = 0; e < N_EJES; e++) { limMin[e] = EJES[e].limMinDeg; limMax[e] = EJES[e].limMaxDeg; }
+      limGuardados = false;
       aviso("ajustes guardados BORRADOS. Al reiniciar se usan los valores de config.h.");
       break;
     default: aviso("comando desconocido; '?' para ayuda");
@@ -777,13 +931,22 @@ void setup() {
     signoMotor[e]  = ajustes.getChar(km, EJES[e].signoMotor);
     signoSensor[e] = ajustes.getChar(ks, EJES[e].signoSensor);
     ceroRaw[e]     = ajustes.getShort(kc, EJES[e].ceroRaw);
+    //* Límites guardados (tablero o 'l'). Un par inválido en la memoria se descarta.
+    const char kmin[6] = {'l', 'm', 'i', 'n', (char)('0' + e), 0}, kmax[6] = {'l', 'm', 'a', 'x', (char)('0' + e), 0};
+    if (ajustes.isKey(kmin) && ajustes.isKey(kmax)) {
+      const float lo = ajustes.getFloat(kmin, EJES[e].limMinDeg), hi = ajustes.getFloat(kmax, EJES[e].limMaxDeg);
+      if (isfinite(lo) && isfinite(hi) && lo >= -LIM_ABS_DEG && hi <= LIM_ABS_DEG && hi - lo >= LIM_RECORRIDO_MIN_DEG) {
+        limMin[e] = lo; limMax[e] = hi; limGuardados = true;
+      }
+    }
   }
   pasos::iniciar(micropasos);                      //* drivers deshabilitados desde el primer instante
   delay(50);
 
   for (uint8_t e = 0; e < N_EJES; e++) {
     const ConfigEje& c = EJES[e];
-    ctl[e].configurar(c.kp, c.ki, OMEGA_MAX_DPS, ALFA_MAX_DPS2, BANDA_INTEGRAL_DEG);
+    ctl[e].configurar(c.kp, c.ki, OMEGA_MAX_DPS, ALFA_MAX_DPS2, BANDA_INTEGRAL_DEG,
+                      BANDA_MUERTA_DEG, TAU_FUGA_INTEGRAL_S);
     const bool ok = sensor[e].iniciar(bus(e), c.pinSda, c.pinScl, signoSensor[e], ceroRaw[e]);
     ej[e].thetaMed = sensor[e].gradosEje();
     sincronizarPasos(e);
@@ -808,6 +971,8 @@ void setup() {
         signoMotor[0], signoMotor[1], signoSensor[0], signoSensor[1], ceroRaw[0], ceroRaw[1],
         ajustes.isKey("upasos") || ajustes.isKey("cero0") || ajustes.isKey("m0") || ajustes.isKey("s0") ||
         ajustes.isKey("m1") || ajustes.isKey("s1") ? "con ajustes guardados" : "valores de config.h");
+  aviso("limites pan [%.1f, %.1f] tilt [%.1f, %.1f] deg (%s) | protecciones: todas activas",
+        limMin[0], limMax[0], limMin[1], limMax[1], limGuardados ? "guardados" : "config.h");
   imprimirAyuda();
   tUltCtlUs = micros();
 }
@@ -827,4 +992,6 @@ void loop() {
     tUltTelemetriaUs = ahora;
     enviarTelemetria(tMedUs);                     //* marca = instante de la medición, no del envío
   }
+  //* Lo vigente (protecciones y límites), una vez por segundo: la RPi y el tablero lo muestran.
+  if (enlaceActivo() && (millis() - tUltConfigMs) >= 1000) enviarConfig();
 }

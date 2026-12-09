@@ -9,9 +9,18 @@
  *   tipo 0x02  CONSIGNA_THETA (RPi -> ESP32, 16 B):
  *              f32 θref_pan, f32 θref_tilt, f32 ωff_pan, f32 ωff_tilt
  *   tipo 0x03  COMANDO (RPi -> ESP32, 1 B): u8 código (ver Comando)
+ *   tipo 0x04  CONFIG (RPi -> ESP32, 0 o 17 B), 09-12-2026:
+ *              0 B  = sólo pedir la configuración (responde con CONFIG_ESP)
+ *              17 B = u8 protecciones (bits PROT_* de config.h, 1 = activa),
+ *                     f32 límMin_pan, f32 límMax_pan, f32 límMin_tilt, f32 límMax_tilt [°]
+ *              Las protecciones se aplican al tiro. Los límites se validan y quedan GUARDADOS.
  *   tipo 0x81  TELEMETRÍA (ESP32 -> RPi, 31 B):
  *              u32 t_us, f32 θmed_pan, f32 θmed_tilt, f32 θref_pan, f32 θref_tilt,
  *              f32 ωcmd_pan, f32 ωcmd_tilt, u8 estado, u8 fallas, u8 seq_última_consigna
+ *   tipo 0x82  CONFIG_ESP (ESP32 -> RPi, 18 B): lo VIGENTE en el ESP32, una vez por segundo
+ *              mientras el enlace está activo y en respuesta a cada CONFIG.
+ *              u8 protecciones, f32 límMin_pan, f32 límMax_pan, f32 límMin_tilt,
+ *              f32 límMax_tilt, u8 origen (0 = límites de config.h, 1 = guardados)
  *
  * El mismo puerto atiende la consola de texto de diagnóstico: un byte 0xAA con el
  * receptor en reposo inicia una trama; cualquier otro byte va a la línea de texto.
@@ -27,7 +36,9 @@ enum Tipo : uint8_t {
   CONSIGNA_OMEGA = 0x01,     // heredado del esqueleto, no se usa en este firmware
   CONSIGNA_THETA = 0x02,
   COMANDO        = 0x03,
+  CONFIG         = 0x04,
   TELEMETRIA     = 0x81,
+  CONFIG_ESP     = 0x82,
 };
 
 enum Comando : uint8_t {
@@ -39,6 +50,8 @@ enum Comando : uint8_t {
 
 constexpr uint8_t LARGO_CONSIGNA_THETA = 16;
 constexpr uint8_t LARGO_TELEMETRIA     = 31;
+constexpr uint8_t LARGO_CONFIG         = 17;
+constexpr uint8_t LARGO_CONFIG_ESP     = 18;
 
 uint16_t crc16(const uint8_t* datos, size_t n, uint16_t crc = 0xFFFF);
 

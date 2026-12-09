@@ -235,7 +235,8 @@ class LazoExterno:
     modo_prueba: bool = False
     retardo_enlace_s: float = 0.001  # USB + UART + intérprete (25 %: 0,5 + 0,16 + ~0,3 ms)
     omega_ff_max: float = 180.0      # [°/s] = ω_max del firmware
-    #todo Igualar a los límites de config.h del firmware cuando se midan los recorridos.
+    #* Límites de PARTIDA. Con el firmware del 09-12-2026 en adelante los reemplazan los que
+    #* informa el ESP32 (se fijan desde el tablero y quedan guardados allá): main.py, LimitesDelESP32.
     lim_pan_deg: tuple = (-60.0, 60.0)
     lim_tilt_deg: tuple = (-30.0, 30.0)
 

@@ -38,7 +38,7 @@ from pt.deteccion import DetectorLaser, DetectorLaserRojo, DetectorLuz, Detector
 from pt.supervisor import Supervisor, Estado
 from pt.control import ReferenciaVisual
 from pt.barrido import Barrido
-from pt.enlace import EnlaceNulo, EnlaceTrama, EnlaceSimulado
+from pt.enlace import EnlaceNulo, EnlaceTrama, EnlaceSimulado, PROTECCIONES
 from pt.registro import Registro, Grabacion
 from pt.formas import INCORPORADAS
 from pt.objetivo_virtual import PruebaVirtual, Perfil
@@ -641,6 +641,18 @@ class MandoEnVivo:
                     f"tilt {self.prueba.origen[1]:+.2f}°, {self.prueba.total_s():.1f} s; grabando en {ruta}")
         if accion == "detener_prueba":
             return self._terminar_prueba("detenida", anotar=False) or "no había prueba virtual en curso"
+        if accion == "protecciones":
+            #* Viaja por la trama CONFIG: el enlace no se pausa. Lo vigente vuelve en CONFIG_ESP.
+            bits = sum(PROTECCIONES[n] for n, activa in args.items() if activa)
+            ok, d = enl.configurar(prot=bits)
+            apagadas = [n for n, activa in args.items() if not activa]
+            return (f"protecciones: {'apagadas ' + ', '.join(apagadas) if apagadas else 'todas activas'}; {d}"
+                    if ok else f"protecciones: {d}")
+        if accion == "limites":
+            ok, d = enl.configurar(lim_pan=(args["pan_min"], args["pan_max"]),
+                                   lim_tilt=(args["tilt_min"], args["tilt_max"]))
+            return (f"límites pan [{args['pan_min']:g}, {args['pan_max']:g}]°, tilt [{args['tilt_min']:g}, "
+                    f"{args['tilt_max']:g}]°: {d}")
         if accion == "grabar":
             ruta = self._grabar(args["etiqueta"])
             return f"grabando «{args['etiqueta']}» en {ruta}"
@@ -664,6 +676,37 @@ class MandoEnVivo:
         return self.m.estado()
 
 
+class LimitesDelESP32:
+    """Los límites de recorrido los manda el ESP32 (09-12-2026).
+
+    Se fijan desde el tablero y quedan GUARDADOS en el ESP32, así que él es la fuente: cada vez
+    que su CONFIG_ESP trae límites distintos de los vigentes en la RPi, se copian a todo lo que
+    los usa aquí (recorte de la referencia en pt/control.py, vértices del barrido, validación de
+    la referencia de prueba y de la prueba virtual, barras del tablero). Con un firmware que no
+    los informa quedan los de parametros.py, como antes."""
+
+    def __init__(self, P, enl, barrido, mando=None):
+        self.P, self.enl, self.barrido, self.mando = P, enl, barrido, mando
+
+    def actualizar(self):
+        cfg = getattr(self.enl, "config_esp", None)
+        if not cfg:
+            return
+        lp = tuple(float(v) for v in cfg["lim"]["pan"])
+        lt = tuple(float(v) for v in cfg["lim"]["tilt"])
+        L = self.P.lazo
+        if lp == tuple(L.lim_pan_deg) and lt == tuple(L.lim_tilt_deg):
+            return
+        L.lim_pan_deg, L.lim_tilt_deg = lp, lt
+        #* El barrido toma los vértices al EMPEZAR cada recorrido: uno en curso no cambia.
+        self.barrido.lim_pan, self.barrido.lim_tilt = lp, lt
+        if self.mando is not None:
+            self.mando.m.lim = {"pan": lp, "tilt": lt}
+            if self.mando.prueba is not None:
+                self.mando.prueba.lim = {"pan": lp, "tilt": lt}
+        print(f"Límites de recorrido (del ESP32): pan [{lp[0]:g}, {lp[1]:g}]°, tilt [{lt[0]:g}, {lt[1]:g}]°")
+
+
 class MonitorRed:
     """MON-1 / MON-2: publica las variables de seguimiento en un tablero web (pt/monitor_red.py).
 
@@ -674,6 +717,7 @@ class MonitorRed:
     def __init__(self, a, P, geo, enl, reg, ajustes=None, mando=None):
         from pt.monitor_red import ServidorMonitor
         self.a, self.geo, self.enl, self.aj, self.mando = a, geo, enl, ajustes, mando
+        self.P = P                                   # límites vigentes (pueden venir del ESP32)
         fps = P.captura.fps
         config = {
             "fps": fps, "ancho": int(P.captura.salida_px[0]), "alto": int(P.captura.salida_px[1]),
@@ -741,6 +785,10 @@ class MonitorRed:
                 "aj": self.aj.estado() if self.aj else None,
                 #* Mando: motores, referencia manual, ganancias del PI, ventana de consola y grabaciones.
                 "mando": self.mando.estado() if self.mando else None,
+                #* Límites de recorrido vigentes en la RPi y lo que informa el ESP32 (protecciones y
+                #* límites guardados). esp_cfg = None: firmware sin la trama CONFIG_ESP.
+                "lim": {"pan": list(self.P.lazo.lim_pan_deg), "tilt": list(self.P.lazo.lim_tilt_deg)},
+                "esp_cfg": getattr(self.enl, "config_esp", None),
                 "cam": {"exp_us": c.meta.get("ExposureTime"), "gan": c.meta.get("AnalogueGain")},
                 #* Candidatas que midió el detector por forma en este cuadro, de la más parecida a la
                 #* menos: posición, área, plantilla elegida, distancia y ALARGAMIENTO. El dato ya se
@@ -901,6 +949,7 @@ def main():
         from pt.mando import Mando
         mando = MandoEnVivo(Mando(P.lazo.lim_pan_deg, P.lazo.lim_tilt_deg), enl, sup, ref, grab,
                             prueba=PruebaVirtual(P.lazo.lim_pan_deg, P.lazo.lim_tilt_deg, P.lazo.omega_ff_max))
+    limites = LimitesDelESP32(P, enl, barrido, mando)
     mon = MonitorRed(a, P, geo, enl, reg, ajustes=vivo.aj if vivo else None, mando=mando) if a.monitor else None
     if mon:
         print("Monitor (abrir en el navegador de un equipo en la misma red):")
@@ -927,6 +976,7 @@ def main():
             t = c.t_exp_ns * 1e-9
             if vivo:
                 det = vivo.aplicar(det, t)       #* ajustes del tablero, ya validados (pt/ajustes.py)
+            limites.actualizar()                 #* límites de recorrido guardados en el ESP32
             if mando:
                 mando.aplicar(det, t)            #* órdenes del tablero, ya validadas (pt/mando.py)
             manual = mando.manual if mando else None
