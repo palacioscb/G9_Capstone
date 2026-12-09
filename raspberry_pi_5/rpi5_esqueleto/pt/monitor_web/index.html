@@ -123,6 +123,23 @@ pre { margin: 0; font-size: 12px; white-space: pre-wrap; color: var(--ink-2); ma
 .aj-row { display: grid; grid-template-columns: 1fr auto; gap: 3px 10px; align-items: center; margin-bottom: 10px; }
 .aj-row[hidden] { display: none; }
 #card-cand[hidden] { display: none; }
+/* Ajuste del detector por forma (09-12-2026): tabla de alto fijo, una línea por celda. */
+#fp[hidden], #fp-leg[hidden] { display: none; }
+#fp { margin-top: 12px; border-top: 1px solid var(--grid); padding-top: 10px; }
+.fp-cab { display: flex; align-items: baseline; gap: 10px; }
+.fp-cab h3 { font-size: 13px; margin: 0 0 6px; font-weight: 650; white-space: nowrap; }
+#fp-estado { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#fp-tab { table-layout: fixed; font-size: 12px; }
+#fp-tab th, #fp-tab td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 2px 4px; }
+#fp-tab tr { height: 2em; }
+#fp-tab input { width: 100%; box-sizing: border-box; background: var(--surface-2); color: var(--ink);
+  border: 1px solid var(--ring); border-radius: 5px; padding: 1px 4px; font: inherit; font-variant-numeric: tabular-nums; text-align: right; }
+#fp-tab td.ok { font-weight: 700; text-align: center; }
+#fp-tab .btn { padding: 1px 6px; font-size: 11px; }
+#fp-tab tr.falla td:first-child { color: var(--critical); font-weight: 650; }
+.fp-pie { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+#fp-nota { flex: 1; height: 2.8em; line-height: 1.4; overflow: hidden; display: -webkit-box;
+  -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 /* Candidatas (09-12-2026): la tabla traía de 0 a 3 filas según el cuadro, así que la tarjeta
    cambiaba de alto y corría todo lo de abajo. Ahora tiene SIEMPRE 3 filas (las que sobran van en
    blanco), cada celda en una línea (lo que no cabe, con «…» y completo al pasar el mouse) y la
@@ -208,6 +225,22 @@ pre { margin: 0; font-size: 12px; white-space: pre-wrap; color: var(--ink-2); ma
         <span><i style="background:var(--muted)"></i>centro de la imagen (referencia de centrado)</span>
         <span><i style="background:var(--s3)"></i>objeto detectado</span>
         <span><i style="background:var(--s2)"></i>θ_ref enviada</span>
+        <span id="fp-leg" hidden><i style="background:#f1c40f"></i>figura medida (ajuste por forma)</span>
+      </div>
+      <!-- Medición en vivo del detector por forma (09-12-2026): lo que midió la figura principal de
+           la región en cada etapa, contra su umbral. Pensado para encerrar al objeto con el recorte
+           y ajustar los umbrales mirando los valores reales. Alto fijo: no corre lo de abajo. -->
+      <div id="fp" hidden>
+        <div class="fp-cab"><h3>Ajuste del detector por forma</h3><span class="sub num" id="fp-estado">—</span></div>
+        <table id="fp-tab">
+          <colgroup><col style="width:31%"><col style="width:13%"><col style="width:19%"><col style="width:17%"><col style="width:6%"><col style="width:14%"></colgroup>
+          <thead><tr><th>Etapa</th><th title="Valor del último cuadro">Ahora</th><th title="Mínimo y máximo de los últimos 2 s">Últimos 2 s</th><th>Umbral</th><th></th><th></th></tr></thead>
+          <tbody id="fp-filas"></tbody>
+        </table>
+        <div class="fp-pie">
+          <span class="sub" id="fp-nota">—</span>
+          <button class="btn" id="fp-todo" title="Fija todos los umbrales a partir de lo medido en los últimos 2 s, con margen">Ajustar todo al objeto</button>
+        </div>
       </div>
     </div>
 
@@ -572,6 +605,12 @@ function dibujarImagen() {
       g.strokeStyle = css("--s3"); g.beginPath(); g.arc(D.u[i], D.w[i], 12 * s, 0, 7); g.stroke();
       g.globalAlpha = .6; g.lineWidth = 1 * s; g.beginPath(); g.moveTo(cx, cy); g.lineTo(D.u[i], D.w[i]); g.stroke(); g.globalAlpha = 1; g.lineWidth = 2 * s;
     }
+    //* Figura que mide el panel «Ajuste del detector por forma»: para confirmar que es el objeto.
+    const fm = EST.medida;
+    if (fm && fm.u != null && !$("fp").hidden) {
+      g.save(); g.strokeStyle = "#f1c40f"; g.setLineDash([4 * s, 3 * s]); g.lineWidth = 1.5 * s;
+      g.beginPath(); g.arc(fm.u, fm.w, Math.max(8, (fm.alto_caja || 20) / 2 + 4) * s, 0, 7); g.stroke(); g.restore();
+    }
     if (EST.ref_px) { const [x, y] = EST.ref_px, k = 7 * s; g.strokeStyle = css("--s2");
       g.beginPath(); g.moveTo(x - k, y - k); g.lineTo(x + k, y + k); g.moveTo(x + k, y - k); g.lineTo(x - k, y + k); g.stroke(); }
   }
@@ -655,6 +694,126 @@ function barraU(eje, v) {
   const p = Math.min(Math.abs(v) / max, 1) * 50;
   b.style.width = p + "%"; b.style.left = v >= 0 ? "50%" : (50 - p) + "%";
 }
+// ---- Ajuste del detector por forma (09-12-2026) --------------------------------------------------
+// Lo que midió la figura principal de la región (EST.medida, ver DetectorForma._medir) contra cada
+// umbral, con el rango de los últimos 2 s. El umbral se cambia ahí mismo (mismo camino que «Ajustes
+// en vivo»: lo valida la RPi) y «Ajustar» lo fija a partir de lo medido, con margen.
+const FP_HIST = [];                       // [{t, m}] de los últimos 2 s
+const FP_FALLAS = {contraste: "nada supera el contraste mínimo", area: "área fuera del rango",
+  "figura vacia": "la figura se deshace al tomar el borde", cortada: "figura cortada por el borde de la región",
+  alargamiento: "figura muy alargada", parecido: "no se parece lo suficiente a la plantilla",
+  "sin plantillas": "no hay plantillas de esa forma", salto: "salto grande desde la detección anterior"};
+//* [id, etiqueta, campo medido, umbral (sin el prefijo del detector), pasa(medido, umbral), sugerido(mín, máx), decimales]
+const FP_FILAS = [
+  ["contraste", "Contraste del objeto", "contraste", "contraste_min", (m, u) => m >= u, (lo, hi) => Math.floor(0.7 * lo), 0],
+  ["amin", "Área ≥ mínima [px]", "area", "area_min", (m, u) => m >= u, (lo, hi) => Math.floor(0.5 * lo), 0],
+  ["amax", "Área ≤ máxima [px]", "area", "area_max", (m, u) => m <= u, (lo, hi) => Math.ceil(2 * hi), 0],
+  ["ancho", "Ancho < máximo [px]", "ancho", "tam_max_px", (m, u) => m < u, (lo, hi) => Math.ceil(1.4 * hi) | 1, 0],
+  ["alarg", "Alargamiento ≤ máximo", "alarg", "alargamiento_max", (m, u) => m <= u, (lo, hi) => Math.ceil((1.3 * hi + 0.3) * 2) / 2, 2],
+  ["dist", "Parecido (distancia)", "dist", "dist_max", (m, u) => m <= u, (lo, hi) => +(1.3 * hi + 0.02).toFixed(2), 3],
+];
+const FP_FILA_DE_FALLA = {contraste: "contraste", alargamiento: "alarg", parecido: "dist", cortada: "cortada", salto: "salto"};
+const FP_EL = {};
+let fpDet = null;
+//* El contraste medido es el del objeto; si nada pasó el umbral, el máximo de la región, y las
+//* demás etapas quedan sin medir («—»: un área 0 no es una medición).
+const fpValor = (m, campo) => !m ? null : campo === "contraste" ? (m.contraste ?? m.pico ?? null)
+  : (m.contraste == null ? null : (m[campo] ?? null));
+function fpSpec(clave) { return ((AJ && AJ.ajustes) || []).find(a => a.clave === clave); }
+function fpRango(campo) {
+  //* Sólo cuadros donde la figura se midió de verdad: uno en que nada pasó el contraste no tiene
+  //* área (0) ni figura, y mezclarlo sugería umbrales absurdos. Excepción: si en los 2 s no hubo
+  //* ninguna figura, el contraste se sugiere con el máximo de la región (para bajarlo hasta ella).
+  const medidos = FP_HIST.filter(h => h.m.contraste != null);
+  const fuente = medidos.length ? medidos : (campo === "contraste" ? FP_HIST : []);
+  const xs = fuente.map(h => fpValor(h.m, campo)).filter(x => x !== null && Number.isFinite(x));
+  return xs.length ? [Math.min(...xs), Math.max(...xs)] : null;
+}
+function fpFijar(fila) {
+  const [, , campo, umbral, , sug] = fila, clave = fpDet + "." + umbral, a = fpSpec(clave), r = fpRango(campo);
+  if (!r || !a || !AJ_EL[clave]) return false;
+  let v = Math.min(Math.max(sug(r[0], r[1]), a.min), a.max);
+  v = a.tipo === "int" ? Math.round(v) : +v.toFixed(4);
+  ajCambiar(clave, v);
+  return true;
+}
+function armarFP() {
+  const tb = $("fp-filas");
+  const celda = (tr, x) => { const td = document.createElement("td"); if (x) td.className = x; tr.appendChild(td); return td; };
+  for (const fila of FP_FILAS) {
+    const [id, etq] = fila, tr = document.createElement("tr"), el = {tr, fila};
+    el.lab = celda(tr); el.lab.textContent = etq;
+    el.ahora = celda(tr, "num"); el.rango = celda(tr, "num");
+    el.inp = document.createElement("input"); el.inp.type = "number"; celda(tr).appendChild(el.inp);
+    el.ok = celda(tr, "ok");
+    el.btn = document.createElement("button"); el.btn.className = "btn"; el.btn.textContent = "Ajustar"; celda(tr).appendChild(el.btn);
+    el.inp.addEventListener("change", () => {
+      const clave = fpDet + "." + fila[3], a = fpSpec(clave); let v = parseFloat(el.inp.value);
+      if (!a || !AJ_EL[clave] || Number.isNaN(v)) return;
+      v = Math.min(Math.max(v, a.min), a.max); v = a.tipo === "int" ? Math.round(v) : +v.toFixed(4);
+      el.inp.value = v; ajCambiar(clave, v);
+    });
+    el.btn.addEventListener("click", () => { if (!fpFijar(fila)) ajMsg("Sin mediciones recientes para ajustar.", "warning"); });
+    tb.appendChild(tr); FP_EL[id] = el;
+  }
+  for (const [id, etq] of [["cortada", "Figura completa"], ["salto", "Salto entre cuadros [px]"]]) {
+    const tr = document.createElement("tr"), el = {tr};
+    el.lab = celda(tr); el.lab.textContent = etq;
+    el.ahora = celda(tr, "num"); el.rango = celda(tr, "num"); el.umb = celda(tr, "num"); el.ok = celda(tr, "ok"); celda(tr);
+    tb.appendChild(tr); FP_EL[id] = el;
+  }
+  $("fp-todo").addEventListener("click", () => {
+    const n = FP_FILAS.filter(f => fpValor(EST.medida, f[2]) !== null || fpRango(f[2])).map(fpFijar).filter(Boolean).length;
+    ajMsg(n ? `Ajustados ${n} umbrales a partir de los últimos 2 s.` : "Sin mediciones recientes para ajustar.", n ? "" : "warning");
+  });
+}
+function panelForma(e, det, porForma) {
+  $("fp").hidden = $("fp-leg").hidden = !porForma;
+  if (!porForma) { FP_HIST.length = 0; return; }
+  if (!FP_EL.contraste) armarFP();
+  if (det !== fpDet) { fpDet = det; FP_HIST.length = 0; }
+  const m = e.medida || null, ahora = performance.now();
+  if (m) FP_HIST.push({t: ahora, m});
+  while (FP_HIST.length && ahora - FP_HIST[0].t > 2000) FP_HIST.shift();
+  const val = (e.aj && e.aj.val) || {}, ok = (b, el) => { el.textContent = b === null ? "" : (b ? "✓" : "✕");
+    el.style.color = b === null ? "" : `var(--${b ? "good" : "critical"})`; };
+  const filaFalla = m && m.falla ? (m.falla === "area" ? (m.area < val[det + ".area_min"] ? "amin" : "amax") : FP_FILA_DE_FALLA[m.falla]) : null;
+  for (const fila of FP_FILAS) {
+    const [id, , campo, umbral, pasa, , dec] = fila, el = FP_EL[id], clave = det + "." + umbral, u = val[clave];
+    const x = fpValor(m, campo), r = fpRango(campo), a = fpSpec(clave);
+    if (id === "dist") el.lab.textContent = `Parecido a «${(m && m.forma) || val[det + ".formas"] || "—"}»`;
+    el.ahora.textContent = x === null ? "—" : (+x).toFixed(dec);
+    el.rango.textContent = r ? (r[0] === r[1] ? (+r[0]).toFixed(dec) : `${(+r[0]).toFixed(dec)}–${(+r[1]).toFixed(dec)}`) : "—";
+    if (a && el.inp.min === "") { el.inp.min = a.min; el.inp.max = a.max; el.inp.step = a.paso; }
+    el.inp.disabled = el.btn.disabled = !AJ_EL[clave];
+    if (document.activeElement !== el.inp && u !== undefined && u !== null) el.inp.value = u;
+    ok(x === null || u === undefined ? null : pasa(+x, +u), el.ok);
+    //* El ancho no es un filtro del detector: sólo limita el realce de contraste (un objeto más ancho
+    //* puede igual pasar). Se avisa en ámbar, no como falla.
+    if (id === "ancho" && el.ok.textContent === "✕") { el.ok.textContent = "!"; el.ok.style.color = "var(--warning)";
+      el.ok.title = "Más ancho que el máximo: el realce de contraste puede perder el centro del objeto. Subir «Ancho máximo»."; }
+    else if (id === "ancho") el.ok.title = "";
+    el.tr.classList.toggle("falla", filaFalla === id);
+  }
+  const fc = FP_EL.cortada, fs = FP_EL.salto;
+  fc.ahora.textContent = !m || m.cortada === undefined ? "—" : (m.cortada ? "cortada" : "sí");
+  fc.rango.textContent = ""; fc.umb.textContent = ""; ok(!m || m.cortada === undefined ? null : !m.cortada, fc.ok);
+  fc.tr.classList.toggle("falla", filaFalla === "cortada");
+  const salto = m && m.salto != null ? m.salto : null, activo = val[det + ".salto_activo"] !== false;
+  fs.ahora.textContent = salto === null ? "—" : salto.toFixed(0); fs.rango.textContent = "";
+  fs.umb.textContent = activo ? "≤ 80" : "apagado"; ok(salto === null ? null : (!activo || salto <= 80), fs.ok);
+  fs.tr.classList.toggle("falla", filaFalla === "salto");
+  const est = $("fp-estado");
+  if (!m) { est.textContent = "sin figura medida en la región"; est.style.color = ""; }
+  else if (e.detectado) { est.textContent = "✓ pasa todas las etapas: detectado"; est.style.color = "var(--good)"; }
+  else if (m.falla) { est.textContent = "✕ " + (FP_FALLAS[m.falla] || m.falla); est.style.color = "var(--critical)"; }
+  else { est.textContent = "pasa las etapas, pero no se aceptó en este cuadro"; est.style.color = "var(--warning)"; }
+  $("fp-nota").textContent = roiVal()["roi.activo"]
+    ? "Se mide la figura más grande dentro del recorte (círculo amarillo punteado). «Ajustar» fija el umbral a partir de los últimos 2 s, con margen."
+    : "Sin recorte: se mide la figura más grande de todo el cuadro, que puede no ser el objeto. Encierra el objeto con «Dibujar recorte».";
+  $("fp-nota").title = $("fp-nota").textContent;
+}
+
 function tarjetas() {
   if (!D || !D.t.length) return;
   const e = EST;
@@ -699,6 +858,8 @@ function tarjetas() {
       + " y alargamiento \u2264 " + (amax == null ? "?" : (+amax).toFixed(1))
       + ". Verde = dentro del umbral; ámbar = por eso se descartó.";
   }
+
+  panelForma(e, detAct, porForma);
 
   const u = last("u"), w = last("w");
   $("o-px").textContent = (u === null || D.valido[D.t.length - 1] !== 1) ? "—" : `${u.toFixed(1)}, ${w.toFixed(1)} px`;

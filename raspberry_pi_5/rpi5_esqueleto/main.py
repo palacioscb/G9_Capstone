@@ -803,6 +803,11 @@ class MonitorRed:
                 "cand": [{"u": round(u, 1), "w": round(w, 1), "area": int(ar), "forma": nom,
                           "dist": round(ds, 3), "alarg": round(min(al, 999.0), 2)}
                          for (u, w, ar, nom, ds, al) in (getattr(det, "diagnostico", None) or [])[:3]] or None,
+                #* Medición en vivo del detector por forma (09-12-2026): la figura principal de la
+                #* región (con el recorte, el objeto encerrado) medida en cada etapa, aunque se haya
+                #* descartado, y la primera condición que no cumplió. El tablero la muestra bajo la
+                #* imagen junto a cada umbral para ajustarlo con valores reales.
+                "medida": getattr(det, "medida", None),
             })
         if self.cada_imagen and c.k % self.cada_imagen == 0 and self.srv.quiere_imagen():
             self.srv.publicar_imagen(np.ascontiguousarray(c.img).copy())

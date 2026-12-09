@@ -583,6 +583,12 @@ class DetectorForma:
         #* Para aprender formas (herramientas/aprender_forma.py): si es una lista, cada figura
         #* medida se agrega como dict con su descriptor y su contorno en píxeles del cuadro.
         self.detalle = None
+        #* Medición en vivo para ajustar los umbrales desde el tablero (09-12-2026): lo que midió
+        #* la figura principal de la región en cada etapa (contraste, área, ancho, alargamiento,
+        #* parecido) y la primera condición que no cumple. None si no hubo nada que medir.
+        self.diagnosticar = True
+        self.medida = None
+        self._med = None
 
     def reiniciar(self):
         self.ultimo = None
@@ -590,10 +596,17 @@ class DetectorForma:
     def procesar(self, img, usar_ventana=True, v=None):
         """img: plano Y (alto x ancho, uint8). v se ignora. Devuelve Resultado."""
         t0 = time.perf_counter()
+        self._med = None
         r = self._procesar(img, usar_ventana)
         r.t_proc_ms = (time.perf_counter() - t0) * 1e3
         if r.valido:
             self.ultimo = (r.u, r.w)
+        m = self._med
+        if m is not None and self.ultimo is not None and "u" in m and not r.valido:
+            m["salto"] = round(float(np.hypot(m["u"] - self.ultimo[0], m["w"] - self.ultimo[1])), 1)
+        if m is not None and r.motivo.startswith("salto") and m["falla"] is None:
+            m["falla"] = "salto"
+        self.medida = m
         return r
 
     # ------------------------------------------------------------------
@@ -639,84 +652,146 @@ class DetectorForma:
         cv2, p = self.cv2, self.p
         pico = int(con.max())
         if pico < p.contraste_min:
+            #* Medición en vivo: nada pasa el umbral de contraste; se informa el contraste máximo.
+            self._proponer_medida({"pico": pico, "area": 0, "esc": esc, "falla": "contraste"})
             return [], pico, 0
         _, mascara = cv2.threshold(con, p.contraste_min - 1, 255, cv2.THRESH_BINARY)
         contornos, _ = cv2.findContours(mascara, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-        H, W = forma_gris
         e2 = esc * esc
-        manchas = []
+        manchas, mayor = [], None
         for c in contornos:
             area = cv2.contourArea(c) * e2
+            if mayor is None or area > mayor[0]:
+                mayor = (area, c)
             if not (p.area_min <= area <= p.area_max):
                 continue
             manchas.append((area, c, cv2.boundingRect(c)))
         manchas.sort(key=lambda m: -m[0])
         salida = []
-        for area, c, (bx, by, bw, bh) in manchas[: p.max_candidatos]:
-            #* Borde a media altura: la mancha se encontró con el umbral bajo (contraste_min),
-            #* que la engorda 1 o 2 px por el desenfoque. La figura se mide donde el gris está
-            #* a medio camino (frac_borde) entre el nivel del objeto y el del fondo, que es donde
-            #* está el borde real. Sin esto, las alas quedan gruesas y la figura ya no es la misma.
-            dentro = np.zeros((bh, bw), np.uint8)
-            cv2.drawContours(dentro, [c], -1, 255, -1, offset=(-bx, -by))
-            sub = con[by:by + bh, bx:bx + bw]
-            pico_m = cv2.minMaxLoc(sub, mask=dentro)[1]
-            if g is None:
-                umbral = cv2.threshold(sub, max(p.contraste_min, p.frac_borde * pico_m) - 1, 255, cv2.THRESH_BINARY)[1]
-            else:
-                #* El fondo NO es parejo: en la grabación real del 18-11 iba de 64 a 99 de gris
-                #* dentro del cuadro, con el avión en 50. Medir la "mitad" contra el máximo de
-                #* contraste recortaba el avión donde el fondo era más oscuro. La mitad se toma
-                #* píxel a píxel, contra el fondo LOCAL (el gris más el contraste reconstruye
-                #* el fondo que el realce morfológico estimó en ese punto).
-                gs = g[by:by + bh, bx:bx + bw].astype(np.float32)
-                subf = sub.astype(np.float32)
-                nivel = float(np.median(gs[(sub >= 0.7 * pico_m) & (dentro > 0)]))     # gris típico del objeto
-                altura = (gs + subf - nivel) if signo < 0 else (nivel - gs + subf)     # |fondo local − objeto|
-                umbral = ((subf >= p.frac_borde * altura) * 255).astype(np.uint8)
-            figura = np.zeros((bh + 2, bw + 2), np.uint8)
-            figura[1:-1, 1:-1] = cv2.bitwise_and(umbral, dentro)
-            if p.abrir_frac > 0:
-                #* Quitar el palo o hilo que sostiene al avión. La apertura (de tamaño proporcional
-                #* a la figura, para no depender de la distancia) borra todo lo delgado: el palo,
-                #* pero también las puntas de las alas. Por eso después se devuelve lo que quedó a
-                #* menos de k píxeles del cuerpo: las puntas vuelven y del palo sólo queda un muñón.
-                k = int(round(p.abrir_frac * (area / e2) ** 0.5)) | 1
-                if k >= 3:
-                    cuerpo = cv2.morphologyEx(figura, cv2.MORPH_OPEN, self._nucleo(k, cv2.MORPH_ELLIPSE))
-                    figura = cv2.bitwise_and(cv2.dilate(cuerpo, self._nucleo(2 * k + 1, cv2.MORPH_ELLIPSE)), figura)
-            partes, _ = cv2.findContours(figura, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-            if not partes:
-                continue
-            pts = max(partes, key=cv2.contourArea).reshape(-1, 2).astype(np.float64) + (bx - 1, by - 1)
-            if len(pts) < 8:
-                continue
-            #* Cortada por el borde de la región: su figura no es la real. Se revisa DESPUÉS de
-            #* la apertura, para que un palo que llega al borde no descarte al avión.
-            (fx0, fy0), (fx1, fy1) = pts.min(axis=0), pts.max(axis=0)
-            if fx0 <= 0 or fy0 <= 0 or fx1 >= W - 1 or fy1 >= H - 1:
-                continue
-            norm = self._normalizar(pts)
-            if norm is None or norm[1] > p.alargamiento_max:
-                continue
-            d = self._descriptor(norm[0], afin=False)
-            mom = self._momentos(pts)
-            if d is None or mom is None:
-                continue
-            nombre, dist = self.banco.mejor(d, p.formas)
-            #* Coordenadas del cuadro completo: el píxel reducido j cubre esc píxeles reales.
-            u = x0 + mom[1][0] * esc + (esc - 1) / 2.0
-            w = y0 + mom[1][1] * esc + (esc - 1) / 2.0
-            #* El detalle se entrega aunque todavía no haya plantillas de la familia (nombre None):
-            #* así se puede aprender la PRIMERA vista (aprender_forma.py mide con este mismo código).
-            if self.detalle is not None:
-                self.detalle.append({"u": u, "w": w, "area": int(mom[0] * e2), "forma": nombre or "", "dist": dist,
-                                     "descriptor": d, "alargamiento": norm[1],
-                                     "contorno": np.array([x0, y0]) + pts * esc + (esc - 1) / 2.0})
-            if nombre is None:
-                continue
-            salida.append((dist, u, w, int(mom[0] * e2), nombre, norm[1]))
+        for area, c, caja in manchas[: p.max_candidatos]:
+            cand, _ = self._medir(c, area, caja, con, esc, x0, y0, forma_gris, g, signo)
+            if cand is not None:
+                salida.append(cand)
+        #* Medición en vivo (09-12-2026): la mancha MÁS GRANDE de la región se mide entera, aunque
+        #* no pase el área, el alargamiento o el parecido, para mostrar en el tablero cuánto midió en
+        #* cada etapa y qué condición la descartó. Con el recorte encerrando al objeto, esa mancha es
+        #* el objeto. No cambia la detección: sólo se anota.
+        if self.diagnosticar and mayor is not None:
+            _, reg = self._medir(mayor[1], mayor[0], cv2.boundingRect(mayor[1]), con, esc, x0, y0,
+                                 forma_gris, g, signo, diag=True)
+            reg["pico"] = pico
+            self._proponer_medida(reg)
         return salida, pico, len(manchas)
+
+    def _proponer_medida(self, reg):
+        """Se queda con la medición más fina del cuadro (resolución completa antes que reducida) y,
+        a igual resolución, con la mancha más grande."""
+        m = self._med
+        if m is None or reg["esc"] < m["esc"] or (reg["esc"] == m["esc"] and reg["area"] > m["area"]):
+            self._med = reg
+
+    def _medir(self, c, area, caja, con, esc, x0, y0, forma_gris, g=None, signo=-1, diag=False):
+        """Mide UNA mancha. Devuelve (candidata o None, registro).
+        candidata = (distancia, u, w, área, plantilla, alargamiento), sólo si pasa todo.
+        registro (sólo con diag=True): lo medido en cada etapa y `falla`, la primera condición que
+        no cumple (None si pasa). Con diag=False se sale en el primer descarte, como siempre."""
+        cv2, p = self.cv2, self.p
+        H, W = forma_gris
+        e2 = esc * esc
+        bx, by, bw, bh = caja
+        reg = {"esc": esc, "area": int(area), "ancho": int(min(bw, bh) * esc), "alto_caja": int(max(bw, bh) * esc),
+               "falla": None}
+
+        def descarte(motivo):
+            if reg["falla"] is None:
+                reg["falla"] = motivo
+
+        if not (p.area_min <= area <= p.area_max):
+            descarte("area")
+        #* Borde a media altura: la mancha se encontró con el umbral bajo (contraste_min),
+        #* que la engorda 1 o 2 px por el desenfoque. La figura se mide donde el gris está
+        #* a medio camino (frac_borde) entre el nivel del objeto y el del fondo, que es donde
+        #* está el borde real. Sin esto, las alas quedan gruesas y la figura ya no es la misma.
+        dentro = np.zeros((bh, bw), np.uint8)
+        cv2.drawContours(dentro, [c], -1, 255, -1, offset=(-bx, -by))
+        sub = con[by:by + bh, bx:bx + bw]
+        pico_m = cv2.minMaxLoc(sub, mask=dentro)[1]
+        reg["contraste"] = int(pico_m)
+        if g is None:
+            umbral = cv2.threshold(sub, max(p.contraste_min, p.frac_borde * pico_m) - 1, 255, cv2.THRESH_BINARY)[1]
+        else:
+            #* El fondo NO es parejo: en la grabación real del 18-11 iba de 64 a 99 de gris
+            #* dentro del cuadro, con el avión en 50. Medir la "mitad" contra el máximo de
+            #* contraste recortaba el avión donde el fondo era más oscuro. La mitad se toma
+            #* píxel a píxel, contra el fondo LOCAL (el gris más el contraste reconstruye
+            #* el fondo que el realce morfológico estimó en ese punto).
+            gs = g[by:by + bh, bx:bx + bw].astype(np.float32)
+            subf = sub.astype(np.float32)
+            nivel = float(np.median(gs[(sub >= 0.7 * pico_m) & (dentro > 0)]))     # gris típico del objeto
+            altura = (gs + subf - nivel) if signo < 0 else (nivel - gs + subf)     # |fondo local − objeto|
+            umbral = ((subf >= p.frac_borde * altura) * 255).astype(np.uint8)
+        figura = np.zeros((bh + 2, bw + 2), np.uint8)
+        figura[1:-1, 1:-1] = cv2.bitwise_and(umbral, dentro)
+        if p.abrir_frac > 0:
+            #* Quitar el palo o hilo que sostiene al avión. La apertura (de tamaño proporcional
+            #* a la figura, para no depender de la distancia) borra todo lo delgado: el palo,
+            #* pero también las puntas de las alas. Por eso después se devuelve lo que quedó a
+            #* menos de k píxeles del cuerpo: las puntas vuelven y del palo sólo queda un muñón.
+            k = int(round(p.abrir_frac * (area / e2) ** 0.5)) | 1
+            if k >= 3:
+                cuerpo = cv2.morphologyEx(figura, cv2.MORPH_OPEN, self._nucleo(k, cv2.MORPH_ELLIPSE))
+                figura = cv2.bitwise_and(cv2.dilate(cuerpo, self._nucleo(2 * k + 1, cv2.MORPH_ELLIPSE)), figura)
+        if reg["falla"] and not diag:
+            return None, reg
+        partes, _ = cv2.findContours(figura, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        if not partes:
+            descarte("figura vacia")
+            return None, reg
+        pts = max(partes, key=cv2.contourArea).reshape(-1, 2).astype(np.float64) + (bx - 1, by - 1)
+        if len(pts) < 8:
+            descarte("figura vacia")
+            return None, reg
+        #* Cortada por el borde de la región: su figura no es la real. Se revisa DESPUÉS de
+        #* la apertura, para que un palo que llega al borde no descarte al avión.
+        (fx0, fy0), (fx1, fy1) = pts.min(axis=0), pts.max(axis=0)
+        reg["cortada"] = bool(fx0 <= 0 or fy0 <= 0 or fx1 >= W - 1 or fy1 >= H - 1)
+        if reg["cortada"]:
+            descarte("cortada")
+            if not diag:
+                return None, reg
+        norm = self._normalizar(pts)
+        if norm is None:
+            descarte("figura vacia")
+            return None, reg
+        reg["alarg"] = round(float(norm[1]), 2)
+        if norm[1] > p.alargamiento_max:
+            descarte("alargamiento")
+            if not diag:
+                return None, reg
+        d = self._descriptor(norm[0], afin=False)
+        mom = self._momentos(pts)
+        if d is None or mom is None:
+            descarte("figura vacia")
+            return None, reg
+        nombre, dist = self.banco.mejor(d, p.formas)
+        #* Coordenadas del cuadro completo: el píxel reducido j cubre esc píxeles reales.
+        u = x0 + mom[1][0] * esc + (esc - 1) / 2.0
+        w = y0 + mom[1][1] * esc + (esc - 1) / 2.0
+        reg.update(u=round(u, 1), w=round(w, 1), forma=nombre or "", dist=None if dist is None else round(float(dist), 3))
+        #* El detalle se entrega aunque todavía no haya plantillas de la familia (nombre None):
+        #* así se puede aprender la PRIMERA vista (aprender_forma.py mide con este mismo código).
+        if self.detalle is not None and not diag:
+            self.detalle.append({"u": u, "w": w, "area": int(mom[0] * e2), "forma": nombre or "", "dist": dist,
+                                 "descriptor": d, "alargamiento": norm[1],
+                                 "contorno": np.array([x0, y0]) + pts * esc + (esc - 1) / 2.0})
+        if nombre is None:
+            descarte("sin plantillas")
+            return None, reg
+        if dist > p.dist_max:
+            descarte("parecido")       #* lo decide _procesar, pero se anota para el tablero
+        if reg["falla"] not in (None, "parecido"):
+            return None, reg
+        return (dist, u, w, int(mom[0] * e2), nombre, norm[1]), reg
 
     def _en_ventana(self, img, centro):
         """Candidatos a resolución completa en la ventana centrada en `centro`."""
