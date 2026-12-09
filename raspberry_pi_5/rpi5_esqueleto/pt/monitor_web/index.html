@@ -41,16 +41,33 @@ header h1 { font-size: 16px; margin: 0 8px 0 0; font-weight: 650; }
 .sep { flex: 1; }
 .meta { color: var(--ink-2); font-size: 13px; }
 main { padding: 16px; display: grid; gap: 16px; max-width: 1500px; margin: 0 auto; }
-.top { display: grid; grid-template-columns: minmax(280px, 520px) 1fr; gap: 16px; align-items: start; }
+.top { display: grid; grid-template-columns: minmax(280px, 520px) minmax(0, 1fr); gap: 16px; align-items: start; }
 @media (max-width: 900px) { .top { grid-template-columns: 1fr; } }
 .card { background: var(--surface); border: 1px solid var(--ring); border-radius: 10px; padding: 12px 14px; min-width: 0; }
 .card h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted);
   margin: 0 0 8px; font-weight: 600; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; }
-.kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; }
+.kv { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; }
 .kv .k { color: var(--ink-2); }
 .kv .v { text-align: right; font-weight: 600; }
 .big { font-size: 20px; font-weight: 650; }
+/* Tamaño estable (09-12-2026): el texto de las tarjetas cambia en cada refresco (motivo de la
+   detección, números, fallas). Si una tarjeta crecía, crecía toda su fila y se corría todo lo de
+   abajo (y hasta la columna de la cámara). Ahora cada texto variable tiene un alto fijo: lo que no
+   cabe se corta con «…» y se lee completo al pasar el mouse (title, ver tarjetas()). */
+.tiles .card { overflow: hidden; }
+/* La etiqueta (fija) es la que se corta si falta espacio; el valor siempre se ve completo. */
+.tiles .kv .k { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tiles .kv .v { white-space: nowrap; }
+#d-est { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#d-mot { height: 2.8em; line-height: 1.4; overflow: hidden; display: -webkit-box;
+  -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.limrow .t span { white-space: nowrap; }
+.flag { min-height: 2.8em; line-height: 1.4; }
+.pill, #t-meta { white-space: nowrap; }
+#aviso-t { min-width: 0; }
+#aviso-t small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#aj-msg { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 48ch; }
 .sub { color: var(--ink-2); font-size: 13px; }
 #img-wrap { position: relative; width: 100%; aspect-ratio: 4 / 3; background: #000; border-radius: 6px; overflow: hidden; }
 #img-cv { width: 100%; height: 100%; display: block; }
@@ -122,6 +139,8 @@ pre { margin: 0; font-size: 12px; white-space: pre-wrap; color: var(--ink-2); ma
   padding: 4px 6px; font: inherit; font-size: 13px; font-variant-numeric: tabular-nums; }
 .md-fila input[type=number] { width: 76px; text-align: right; }
 .md-fila input[type=text] { width: 170px; }
+.md-fila select { background: var(--surface-2); color: var(--ink); border: 1px solid var(--ring); border-radius: 6px;
+  padding: 4px 6px; font: inherit; font-size: 13px; }
 .btn.pri { background: var(--s1); color: #fff; border-color: var(--s1); }
 .btn.paro { background: var(--critical); color: #fff; border-color: var(--critical); font-weight: 650; }
 /* Aviso accionable (03-12-2026): aparece arriba cuando hay algo que hacer, para no tener que
@@ -196,7 +215,8 @@ pre { margin: 0; font-size: 12px; white-space: pre-wrap; color: var(--ink-2); ma
         <div class="kv num">
           <span class="k">Pan</span><span class="v" id="e-pan">—</span>
           <span class="k">Tilt</span><span class="v" id="e-tilt">—</span>
-          <span class="k">Horizontal / vertical</span><span class="v" id="e-px">—</span>
+          <span class="k">Horizontal</span><span class="v" id="e-px">—</span>
+          <span class="k">Vertical</span><span class="v" id="e-py">—</span>
         </div>
       </div>
       <div class="card"><h2>Ángulo por eje (AS5600)</h2>
@@ -245,7 +265,7 @@ pre { margin: 0; font-size: 12px; white-space: pre-wrap; color: var(--ink-2); ma
   <section class="card" id="aj-card" hidden>
     <div class="charts-head">
       <h2>Ajustes en vivo</h2>
-      <span class="sub">Perfil por objetivo</span>
+      <span class="sub" title="Un perfil es un juego GUARDADO de valores: detector + cámara (exposición, ganancia, colores) + umbrales + predictor (λ). El «Detector» de la tarjeta Objetivo es sólo el algoritmo. Están enlazados: elegir un perfil cambia el detector y elegir un detector carga su perfil.">Perfil (objetivo completo)</span>
       <div class="seg" id="aj-perfiles" role="group" aria-label="Perfil por objetivo"></div>
       <input id="aj-nombre" type="text" maxlength="24" placeholder="nombre del perfil" aria-label="Nombre del perfil a guardar">
       <button class="btn" id="aj-guardar" title="Guarda en ese perfil los valores vigentes de cámara, detector, umbrales y λ (perfiles.json en la RPi)">Guardar perfil</button>
@@ -255,7 +275,7 @@ pre { margin: 0; font-size: 12px; white-space: pre-wrap; color: var(--ink-2); ma
     <div class="aj-grid" id="aj-grupos"></div>
     <div class="sub num" id="aj-cam"></div>
     <pre id="aj-hist"></pre>
-    <div class="sub" style="margin-top:6px">Cada cambio se valida en la RPi y el lazo lo aplica en el cuadro siguiente, sin reiniciar main.py. Cambiar de detector aplica el perfil de ese objetivo (cámara, umbrales y predictor) y vuelve a BÚSQUEDA: la plataforma retiene hasta adquirir el objetivo nuevo. <b>Cualquier equipo conectado a esta red puede cambiar estos valores.</b></div>
+    <div class="sub" style="margin-top:6px">Cada cambio se valida en la RPi y el lazo lo aplica en el cuadro siguiente, sin reiniciar main.py. <b>Perfil y detector no son lo mismo:</b> el detector es sólo el algoritmo que busca el objetivo en la imagen; el perfil es el juego completo guardado (detector + cámara + umbrales + λ). Están enlazados, por eso al elegir uno cambia el otro: elegir un perfil pone su detector, y cambiar de detector aplica el perfil de ese objetivo (el que se llama igual o, si no hay, el primero que use ese detector). Sirven por separado para tener varios perfiles con el mismo detector (p. ej. guardar «avion_contraluz» además de «avion») y para usar un detector sin perfil (brillo), que deja la cámara como está. Cambiar de objetivo vuelve a BÚSQUEDA: la plataforma retiene hasta adquirir el objetivo nuevo. <b>Cualquier equipo conectado a esta red puede cambiar estos valores.</b></div>
   </section>
 
   <section class="card" id="md-card" hidden>
@@ -275,6 +295,23 @@ pre { margin: 0; font-size: 12px; white-space: pre-wrap; color: var(--ink-2); ma
           <label for="md-rtilt">tilt [°]</label><input id="md-rtilt" type="number" step="0.5" value="0">
           <button class="btn" id="md-ir" title="La plataforma va a ese ángulo y deja de seguir al objetivo">Ir</button></div>
         <div class="md-fila"><button class="btn" data-md="seguimiento">Volver al seguimiento</button><span id="md-manual">—</span></div>
+      </div>
+      <div class="md-g"><h3>Prueba con objetivo virtual</h3>
+        <div class="md-fila"><label for="md-pv-tipo">señal</label><select id="md-pv-tipo">
+            <option value="escalon">escalón</option><option value="cuadrada">cuadrada (0 ↔ A)</option>
+            <option value="seno">seno</option><option value="triangular">triangular (rampas)</option>
+            <option value="circulo">círculo (ambos ejes)</option></select>
+          <label for="md-pv-eje">eje</label><select id="md-pv-eje">
+            <option value="pan">pan</option><option value="tilt">tilt</option><option value="ambos">ambos</option></select></div>
+        <div class="md-fila"><label for="md-pv-modo">modo</label><select id="md-pv-modo"
+            title="consigna: θ_ref = objetivo, directo al ESP32 (lazo interno). cámara: el objetivo reemplaza a la detección y pasa por todo el seguimiento (predictor, ω_ff, latencia)">
+            <option value="consigna">consigna (PI del ESP32)</option><option value="camara">cámara (seguimiento completo)</option></select></div>
+        <div class="md-fila"><label for="md-pv-a">A [°]</label><input id="md-pv-a" type="number" step="0.5" value="10">
+          <label for="md-pv-f">f [Hz]</label><input id="md-pv-f" type="number" step="0.05" min="0" value="0.25">
+          <label for="md-pv-d">dur. [s]</label><input id="md-pv-d" type="number" step="1" min="1" value="8"></div>
+        <div class="md-fila"><button class="btn pri" id="md-pv-ir" title="Parte desde la posición actual. Graba sola un CSV con la etiqueta de la prueba">Iniciar prueba</button>
+          <button class="btn" data-md="detener_prueba">Detener prueba</button></div>
+        <div class="sub num" id="md-pv">Sin prueba en curso.</div>
       </div>
       <div class="md-g"><h3>Ganancias del PI</h3>
         <div class="md-fila"><b>pan</b><label for="md-kp-pan">Kp</label><input id="md-kp-pan" type="number" step="0.25" min="0">
@@ -598,7 +635,7 @@ function tarjetas() {
   $("o-pan").textContent = f(last("pan_obj"), 2, "°"); $("o-tilt").textContent = f(last("tilt_obj"), 2, "°");
   $("e-pan").textContent = f(last("err_pan"), 3, "°"); $("e-tilt").textContent = f(last("err_tilt"), 3, "°");
   const ex = last("ex_px"), ey = last("ey_px");
-  $("e-px").textContent = ex === null ? "—" : `${f(ex, 1)} / ${f(ey, 1)} px`;
+  $("e-px").textContent = f(ex, 1, " px"); $("e-py").textContent = f(ey, 1, " px");
   const pm = last("pan_med"), tm = last("tilt_med");
   $("a-pan").textContent = f(pm, 3, "°"); $("a-tilt").textContent = f(tm, 3, "°");
   $("r-c").textContent = `${CFG.cx.toFixed(1)}, ${CFG.cy.toFixed(1)} px`;
@@ -617,6 +654,8 @@ function tarjetas() {
   }
   $("bit").innerHTML = (e.bitacora || []).slice().reverse().map(r => `<tr><td class="num">${r[0].toFixed(2)}</td><td>${r[1]}</td><td>${r[2]}</td><td>${r[3]}</td></tr>`).join("") || '<tr><td colspan="4">—</td></tr>';
   $("txt").textContent = (e.textos && e.textos.length) ? e.textos.join("\n") : "—";
+  //* Texto completo al pasar el mouse: las tarjetas tienen alto fijo y cortan con «…».
+  for (const el of document.querySelectorAll(".tiles .kv .k, #d-est, #d-mot")) el.title = el.textContent;
   pintarAviso(e, e.mando);
 }
 
@@ -640,7 +679,8 @@ function pintarAviso(e, m) {
   let s = null, t = "";
   if (e.modo === "MODO_SEGURO") {
     s = "critical";
-    t = `MODO SEGURO — la RPi dejó de mandar consignas<small>${causaDe(e) || "causa en la bitácora"}. ` +
+    const porque = e.esp32 === "FALLA" ? "falla del ESP32, la RPi dejó de mandar consignas" : "la RPi dejó de mandar consignas";
+    t = `MODO SEGURO — ${porque}<small>${causaDe(e) || "causa en la bitácora"}. ` +
         `Despejar la causa y rearmar; si el eje quedó en un tope, alejarlo a mano primero.</small>`;
   } else if (e.esp32 === "FALLA") {
     s = "critical";
@@ -657,6 +697,7 @@ function pintarAviso(e, m) {
   caja.hidden = false;
   caja.dataset.s = s;
   $("aviso-t").innerHTML = t;
+  const sm = $("aviso-t").querySelector("small"); if (sm) sm.title = sm.textContent;
   const enSeguro = (e.modo === "MODO_SEGURO" || e.esp32 === "FALLA");
   ver("av-hab", hayMando && !motores, enSeguro ? "Rearmar y habilitar motores" : "Habilitar motores");
   ver("av-rearm", hayMando && enSeguro);
@@ -684,6 +725,7 @@ function armarMando() {
   $("av-cero").addEventListener("click", () => {
     if (window.confirm("¿Fijar θ = 0 en la posición actual de los dos ejes?\n\nLos motores ya están cortados: centra la plataforma a mano antes de aceptar. El cero queda guardado en el ESP32.")) mdEnviar({accion: "cero"});
   });
+  $("md-pv-tipo").addEventListener("change", () => { if ($("md-pv-tipo").value === "circulo") $("md-pv-eje").value = "ambos"; });
   $("md-card").addEventListener("click", ev => {
     const b = ev.target.closest("button"); if (!b) return;
     if (b.dataset.md) mdEnviar({accion: b.dataset.md});
@@ -696,6 +738,11 @@ function armarMando() {
       if (pan === null || tilt === null) mdMsg("Escribe pan y tilt.", "warning"); else mdEnviar({accion: "referencia", pan, tilt});
     } else if (b.id === "md-cero") {
       if (window.confirm("¿Fijar el cero en la posición actual? Se cortan los motores y el cero queda guardado en el ESP32.")) mdEnviar({accion: "cero"});
+    } else if (b.id === "md-pv-ir") {
+      const amplitud = mdNum("md-pv-a"), frecuencia = mdNum("md-pv-f"), duracion = mdNum("md-pv-d");
+      if (amplitud === null || frecuencia === null || duracion === null) mdMsg("Escribe A, f y duración.", "warning");
+      else mdEnviar({accion: "prueba_virtual", tipo: $("md-pv-tipo").value, eje: $("md-pv-eje").value,
+                     modo: $("md-pv-modo").value, amplitud, frecuencia, duracion});
     } else if (b.id === "md-grabar") {
       const etiqueta = $("md-etq").value.trim();
       if (!etiqueta) mdMsg("Escribe una etiqueta para la grabación.", "warning"); else mdEnviar({accion: "grabar", etiqueta});
@@ -720,6 +767,9 @@ function sincronizarMando(m) {
     for (const e of ["pan", "tilt"]) if (g[e]) { $("md-kp-" + e).value = g[e][0]; $("md-ki-" + e).value = g[e][1]; }
     $("md-gan").textContent = "Vigentes en el ESP32: " + (["pan", "tilt"].filter(e => g[e]).map(e => `${e} Kp ${g[e][0]} · Ki ${g[e][1]}`).join("  |  ") || "aún no leídas (botón «Estado de sensores»)");
   }
+  const pv = m.prueba;
+  $("md-pv").textContent = pv ? `● ${pv.etiqueta}: ${pv.t.toFixed(1)} / ${pv.total.toFixed(1)} s (incluye 1 s quieto al inicio y al final)` : "Sin prueba en curso.";
+  $("md-pv").style.color = pv ? "var(--critical)" : "";
   const gr = m.grab || {};
   $("md-grab").textContent = gr.activa ? `● Grabando «${gr.etiqueta}»: ${gr.filas} filas (${(gr.filas / (CFG.fps || 80)).toFixed(0)} s)` : "Sin grabación en curso.";
   $("md-grab").style.color = gr.activa ? "var(--critical)" : "";
@@ -825,12 +875,15 @@ function sincronizarAjustes(s) {
     else if (el.sel) { if (document.activeElement !== el.sel) el.sel.selectedIndex = el.a.opciones.indexOf(v); }
     else { if (document.activeElement !== el.num) el.num.value = v; if (document.activeElement !== el.rng) el.rng.value = v; }
   }
-  const lista = s.perfiles || [], txt = lista.join("|") + "#" + s.perfil + "#" + s.perfil_mod;
+  const lista = s.perfiles || [], txt = lista.join("|") + "#" + s.perfil + "#" + s.perfil_mod + "#" + JSON.stringify(s.perfiles_det || {});
   if (txt !== ajPerfilesTxt) {
     ajPerfilesTxt = txt;
     const cont = $("aj-perfiles"); cont.textContent = "";
     for (const n of lista) {
-      const b = document.createElement("button"); b.textContent = n + (n === s.perfil && s.perfil_mod ? " (modificado)" : "");
+      //* Junto al nombre va el detector que usa el perfil cuando no se llaman igual (laser · rojo).
+      const det = (s.perfiles_det || {})[n];
+      const b = document.createElement("button"); b.textContent = n + (det && det !== n ? ` · ${det}` : "") + (n === s.perfil && s.perfil_mod ? " (modificado)" : "");
+      b.title = `Aplica el perfil «${n}»: detector ${det || "(sin cambiar)"}, cámara, umbrales y λ guardados en perfiles.json`;
       b.setAttribute("aria-pressed", n === s.perfil ? "true" : "false");
       b.addEventListener("click", () => ajEnviar({perfil: n}));
       cont.appendChild(b);

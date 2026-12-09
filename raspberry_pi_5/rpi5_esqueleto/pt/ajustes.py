@@ -218,4 +218,6 @@ class Ajustes:
         """Lo que cambia: va en cada refresco del tablero."""
         return {"v": self.version, "val": dict(self.valores), "perfil": self.perfil_activo,
                 "perfil_mod": self.perfil_modificado, "perfiles": sorted(self.perfiles),
+                #* Detector de cada perfil, para mostrarlo junto al nombre en el tablero (laser · rojo).
+                "perfiles_det": {n: p.get("detector") for n, p in self.perfiles.items()},
                 "hist": [list(h) for h in self.historial]}
