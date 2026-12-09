@@ -344,13 +344,18 @@ def lista_de_ajustes(a, P, con_camara):
         #* del objetivo sino del recorrido de la plataforma.
         Ajuste("barrido.activo", "Barrido al perder el objetivo", "Búsqueda", "bool", bool(P.barrido.activo),
                en_perfil=False,
-               ayuda="Si el objetivo no reaparece, la plataforma recorre su campo (izquierda, arriba-izq., "
-                     "arriba-der., abajo-der., abajo-izq.) y vuelve al centro. Desmarcado: queda quieta, como antes. "
+               ayuda="Si el objetivo no reaparece, la plataforma hace pasadas horizontales de lado a lado, "
+                     "de abajo hacia arriba, y vuelve al cero. Al ver algo se detiene a confirmarlo y, si es el "
+                     "objetivo, pasa a seguirlo. Desmarcado: queda quieta. "
                      "Sólo barre con los motores habilitados y sin referencia manual."),
         Ajuste("barrido.vel_deg_s", "Velocidad del barrido", "Búsqueda", "float", float(P.barrido.vel_deg_s),
                2.0, 90.0, 1.0, "°/s", en_perfil=False,
-               ayuda="Más rápido acorta el recorrido (el perímetro completo son ~410°) pero deja menos cuadros "
-                     "por grado para reconocer el objetivo, y con exposición larga la imagen sale movida."),
+               ayuda="Más rápido acorta el recorrido (tres pasadas de 110° son ~20 s a 25 °/s) pero deja menos "
+                     "cuadros por grado para reconocer el objetivo, y con exposición larga la imagen sale movida."),
+        Ajuste("barrido.paso_tilt_deg", "Separación entre pasadas", "Búsqueda", "float",
+               float(P.barrido.paso_tilt_deg), 5.0, 50.0, 1.0, "°", en_perfil=False,
+               ayuda="Cuánto sube entre una pasada horizontal y la siguiente (a lo más). El campo vertical de "
+                     "la cámara es ~52°: con 25° las pasadas se traslapan. Se aplica al barrido siguiente."),
         Ajuste("barrido.margen_deg", "Margen al límite", "Búsqueda", "float", float(P.barrido.margen_deg),
                0.0, 20.0, 0.5, "°", en_perfil=False,
                ayuda="Los vértices quedan este margen dentro de los límites de recorrido. Bajarlo mira más "
@@ -1066,7 +1071,7 @@ def main():
                         #* Patrón de búsqueda: la referencia la da pt/barrido.py (sin ω_ff, porque
                         #* no se está siguiendo a nadie). Si el objetivo aparece, el supervisor pasa
                         #* a SEGUIMIENTO y la referencia vuelve a salir del estimador.
-                        rb = barrido.paso(t, pose)
+                        rb = barrido.paso(t, pose, detectado=med.valida)
                         consigna = (rb[0], rb[1], 0.0, 0.0)
                         ref.ref_retencion = (rb[0], rb[1])           # al salir, retiene donde quedó
                     else:

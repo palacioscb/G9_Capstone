@@ -648,7 +648,7 @@ function tarjetas() {
   if (!D || !D.t.length) return;
   const e = EST;
   // En BARRIDO se agrega el tramo: «BARRIDO (3/6)», para seguir el recorrido desde lejos.
-  $("t-modo").textContent = (e.modo || "—") + (e.barrido ? ` (${e.barrido.tramo}/${e.barrido.tramos})` : "");
+  $("t-modo").textContent = (e.modo || "—") + (e.barrido ? ` (${e.barrido.tramo}/${e.barrido.tramos}${e.barrido.pausa ? " · confirmando" : ""})` : "");
   pill("p-modo", ESTADO_SUP[e.modo]);
   $("t-esp").textContent = e.esp32 || (CFG.enlace === "nulo" ? "sin enlace" : "sin telemetría");
   pill("p-esp", e.esp32 ? ESTADO_ESP[e.esp32] : (CFG.enlace === "nulo" ? "neutral" : "critical"));

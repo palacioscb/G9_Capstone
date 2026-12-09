@@ -364,17 +364,19 @@ SEGUIMIENTO ──0,3 s sin detección──► PÉRDIDA ──3 s sin reaparece
 
 Subir `t_reintento_s` es barato: la plataforma sólo espera más antes de barrer. Subir `t_perdida_s` es otra cosa: la plataforma persigue una predicción cada vez menos confiable. Medido el 17-11 (orden 3, λ = 0,80), a 300 ms de oclusión el error es 0,69° RMS y crece rápido, y EP-4 declara la extrapolación no confiable a los 0,5 s (`t_max_s`). Por eso 0,3 s.
 
-**El recorrido** (`pt/barrido.py`), con los límites de `LazoExterno` menos el margen: izquierda `(−55°, 0°)` → arriba-izquierda `(−55°, +25°)` → arriba-derecha `(+55°, +25°)` → abajo-derecha `(+55°, −25°)` → abajo-izquierda `(−55°, −25°)` → centro `(0°, 0°)`. Son 410° en total: **16 a 17 s a 25 °/s**.
+**El recorrido** (`pt/barrido.py`, revisión del 09-12): **pasadas horizontales** de lado a lado, de abajo hacia arriba, alternando el sentido, y al final **vuelta al cero** `(0°, 0°)`. Con los límites de `LazoExterno` menos el margen son tres filas (tilt −25°, 0° y +25°, separadas a lo más `paso_tilt_deg` = 25°, con un campo vertical de la cámara de ~52°): `(−55°, −25°)` → `(+55°, −25°)` → sube → `(+55°, 0°)` → `(−55°, 0°)` → sube → `(−55°, +25°)` → `(+55°, +25°)` → `(0°, 0°)`. La primera pasada parte por el extremo de pan más cercano a donde quedó la plataforma. Desde el cero son unos 500°: **~20 s a 25 °/s**.
+
+**Se interrumpe al ver algo** (09-12): con la primera detección válida la referencia se **congela donde está la plataforma** (no donde iba la referencia, que va adelantada). Con la cámara quieta la detección se estabiliza, el supervisor junta sus 5 cuadros válidos seguidos y pasa a SEGUIMIENTO. Si en `t_confirmar_s` (0,5 s) no vuelve a verse nada válido, era una falsa alarma y el barrido sigue desde ahí. Antes el barrido seguía andando: a 25 °/s la detección sale intermitente, cada cuadro perdido devolvía el contador a cero y el objetivo recién se adquiría al terminar el recorrido, ya quieto en el centro. En una simulación con la detección fallando en el 70 % de los cuadros en movimiento, antes se adquiría en 6 de 20 barridos y ahora en 20 de 20, en ~0,1 s.
 
 - **La referencia es una rampa, no un salto.** Avanza por cada segmento a `vel_deg_s`. Si saltara de vértice en vértice, el eje correría a ω_max (180 °/s) y el objetivo pasaría en dos o tres cuadros, movido.
 - **Espera en cada vértice** a que la plataforma llegue (`tol_deg`, con un plazo de `espera_max_s`): el PI va atrasado (con Kp = 3 y 25 °/s, unos 8°), así que sin la espera se cortarían las esquinas.
 - **Los vértices quedan `margen_deg` (5°) adentro de los límites.** Medido en simulación, la plataforma se pasa hasta 1,9° del vértice de tilt; el firmware declara falla de límite recién a 5° del límite (`MARGEN_LIMITE_DEG`), así que el margen absorbe el sobrepaso.
 - **Sólo barre si puede moverse:** barrido activo, motores habilitados y sin referencia manual del tablero. Si no, PÉRDIDA pasa directo a BÚSQUEDA, como antes. Si cortan los motores a mitad de camino, el barrido se interrumpe y queda en BÚSQUEDA.
 - **En BÚSQUEDA no se mueve sola:** el barrido es una pasada, no un ciclo. Para que vuelva a barrer tiene que haber adquirido y perdido el objetivo otra vez.
-- **Tope de duración** (`max_s`, 60 s): si un eje no sigue la referencia, el barrido termina igual y vuelve al centro.
-- El tablero muestra el tramo en curso: `Supervisor: BARRIDO (3/6)`.
+- **Tope de duración** (`max_s`, 60 s, sin contar las pausas por detección): si un eje no sigue la referencia, el barrido termina igual y vuelve al centro.
+- El tablero muestra el tramo en curso: `Supervisor: BARRIDO (3/7)`, y `· confirmando` mientras está detenido por una detección.
 
-**Ajustes en vivo** (grupo *Búsqueda* del tablero): activar/desactivar el barrido, `Velocidad del barrido` (2 a 90 °/s; se aplica de inmediato) y `Margen al límite` (0 a 20°; se toma al empezar el barrido siguiente, para no mover los vértices con la plataforma en vuelo).
+**Ajustes en vivo** (grupo *Búsqueda* del tablero): activar/desactivar el barrido, `Velocidad del barrido` (2 a 90 °/s; se aplica de inmediato), `Separación entre pasadas` (5 a 50°; desde el barrido siguiente) y `Margen al límite` (0 a 20°; se toma al empezar el barrido siguiente, para no mover los vértices con la plataforma en vuelo).
 
 **Probado en simulación** (`--enlace simulado`, oclusión larga): SEGUIMIENTO → PÉRDIDA a los 0,31 s sin detección, 3,01 s reteniendo, BARRIDO, recorrido de 17 s con la referencia entre ±55° en pan y ±25° en tilt, y vuelta al centro antes de BÚSQUEDA; con el objetivo reapareciendo a mitad del barrido, lo encuentra y pasa a SEGUIMIENTO. Falta probarlo con la plataforma real.
 

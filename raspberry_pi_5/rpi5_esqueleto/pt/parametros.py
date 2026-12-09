@@ -200,6 +200,11 @@ class Barrido:
     tol_deg: float = 2.0          # se considera que la plataforma llegó al vértice con este error
     espera_max_s: float = 2.0     # espera máxima en un vértice (si el eje no alcanza, se sigue)
     max_s: float = 60.0           #! tope de duración del barrido completo
+    #* Pasadas horizontales (09-12-2026): separación máxima entre filas. El campo vertical de la
+    #* cámara es ~52°, así que con 25° las pasadas se traslapan (±25° útiles -> 3 filas).
+    paso_tilt_deg: float = 25.0
+    #* Al ver algo válido el barrido se congela; si en este tiempo no vuelve a verse, sigue.
+    t_confirmar_s: float = 0.5
 
 
 @dataclass

@@ -1464,9 +1464,17 @@ def _correr_barrido(b, pose0=(0.0, 0.0), sigue=True, dt=1 / 80.0, t_max=200.0):
 
 
 def test_barrido_vertices_en_el_orden_pedido():
+    """09-12-2026: pasadas horizontales de abajo hacia arriba, alternando el sentido, y al cero."""
     b = _barrido()
     v = b.vertices()
-    assert v == [(-55.0, 0.0), (-55.0, 25.0), (55.0, 25.0), (55.0, -25.0), (-55.0, -25.0), (0.0, 0.0)]
+    assert b.filas() == [-25.0, 0.0, 25.0]
+    assert v == [(-55.0, -25.0), (55.0, -25.0), (55.0, 0.0), (-55.0, 0.0),
+                 (-55.0, 25.0), (55.0, 25.0), (0.0, 0.0)]
+    #* Parte por el extremo de pan más cercano a donde quedó la plataforma.
+    b.iniciar(0.0, (30.0, 10.0))
+    assert b.vertices()[0] == (55.0, -25.0) and b.vertices()[1] == (-55.0, -25.0)
+    #* Separación entre pasadas: con 20° caben 4 filas en los 50° útiles.
+    assert len(_barrido(paso_tilt_deg=20.0).filas()) == 4
     #! Los vértices quedan el margen adentro de los límites: el firmware falla a 5° del límite.
     assert all(P.lazo.lim_pan_deg[0] < p < P.lazo.lim_pan_deg[1] for p, _ in v)
     assert all(P.lazo.lim_tilt_deg[0] < q < P.lazo.lim_tilt_deg[1] for _, q in v)
@@ -1474,11 +1482,11 @@ def test_barrido_vertices_en_el_orden_pedido():
 
 def test_barrido_margen_cambia_el_campo():
     b = _barrido(margen_deg=10.0)
-    assert b.vertices()[0] == (-50.0, 0.0) and b.vertices()[1] == (-50.0, 20.0)
+    assert b.vertices()[0] == (-50.0, -20.0) and b.vertices()[1] == (50.0, -20.0)
     #* Eje con menos recorrido que dos márgenes (tilt: 60° de recorrido, margen 40): ese eje no
-    #* se mueve, en vez de invertir los límites. Pan (120°) sigue barriendo.
+    #* se mueve (una sola pasada en 0°), en vez de invertir los límites. Pan (120°) sigue barriendo.
     v = _barrido(margen_deg=40.0).vertices()
-    assert v[0] == (-20.0, 0.0) and v[1] == (-20.0, 0.0) and v[2] == (20.0, 0.0)
+    assert v == [(-20.0, 0.0), (20.0, 0.0), (0.0, 0.0)]
 
 
 def test_barrido_completo_vuelve_al_centro():
@@ -1486,9 +1494,10 @@ def test_barrido_completo_vuelve_al_centro():
     t, refs = _correr_barrido(b)
     assert b.listo and b.ref == (0.0, 0.0)
     assert refs[-1] == (0.0, 0.0)
-    #* Perímetro + vuelta al centro = 410°; a 25 °/s son ~16,4 s.
-    assert abs(b.estado()["recorrido_deg"] - 410.4) < 1.0
-    assert 15.0 < t < 18.0
+    #* Desde el cero: 60,2° hasta la primera esquina + 3 pasadas de 110° + 2 subidas de 25° +
+    #* 60,2° de vuelta al cero = 500,4°; a 25 °/s son ~20 s.
+    assert abs(b.estado()["recorrido_deg"] - 500.4) < 1.0
+    assert 19.0 < t < 22.0
 
 
 def test_barrido_es_una_rampa_sin_saltos():
@@ -1518,6 +1527,30 @@ def test_barrido_espera_al_eje_y_no_se_cuelga():
     b = _barrido(espera_max_s=0.5, max_s=30.0)
     t, _ = _correr_barrido(b, sigue=False)            # la pose nunca se mueve del centro
     assert b.listo and b.ref == (0.0, 0.0) and t <= 30.5
+
+
+def test_barrido_se_detiene_al_ver_algo():
+    """09-12-2026: una detección válida congela la referencia DONDE ESTÁ LA PLATAFORMA (no donde
+    iba la referencia) para que la detección se estabilice; si no se confirma, sigue."""
+    b = _barrido(t_confirmar_s=0.5)
+    dt = 1 / 80.0
+    b.iniciar(0.0, (0.0, 0.0))
+    t = 0.0
+    for _ in range(80):                                   # 1 s barriendo
+        t += dt
+        r = b.paso(t, r if t > dt else (0.0, 0.0))
+    pose = (r[0] + 3.0, r[1] + 2.0)                       # la plataforma va atrasada
+    t += dt
+    r_det = b.paso(t, pose, detectado=True)
+    assert r_det == pose and b.en_pausa
+    for _ in range(30):                                   # quieta mientras se confirma (0,375 s)
+        t += dt
+        assert b.paso(t, pose) == pose
+    recorrido = b.recorrido
+    for _ in range(20):                                   # pasados 0,5 s sin ver nada: sigue
+        t += dt
+        r = b.paso(t, pose)
+    assert not b.en_pausa and r != pose and b.recorrido > recorrido
 
 
 def test_supervisor_perdida_entra_al_barrido():
