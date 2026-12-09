@@ -282,6 +282,12 @@ def lista_de_ajustes(a, P, con_camara):
                    detector=nombre,
                    ayuda="El borde se toma donde el contraste cae a esta fracción de su máximo. Más bajo: las partes delgadas o desenfocadas "
                          "(alas de lejos) se conservan y la figura sale más gruesa. Más alto: más fina."),
+            Ajuste(f"{nombre}.cambio_area_max", "Cambio de tamaño máximo entre cuadros", "Detector", "float",
+                   float(pf.cambio_area_max), 0.0, 10.0, 0.1, "×", detector=nombre,
+                   ayuda="Mientras se sigue, se descarta una figura cuya área cambie más que este factor respecto de la "
+                         "detección anterior: es otra figura que se cruzó (al acercar o alejar el objeto, el área cambia "
+                         "de a poco). Si se usa para el ajuste de umbrales, entre varias se queda con la de tamaño más "
+                         "parecido. 0 = apagado."),
             Ajuste(f"{nombre}.abrir_frac", "Quitar lo delgado (palo)", "Detector", "float", float(pf.abrir_frac), 0.0, 0.30, 0.01,
                    detector=nombre,
                    ayuda="Borra lo más delgado que esta fracción de √área (el palo que sostiene al avión). 0 = no borra nada. "

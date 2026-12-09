@@ -702,17 +702,22 @@ const FP_HIST = [];                       // [{t, m}] de los últimos 2 s
 const FP_FALLAS = {contraste: "nada supera el contraste mínimo", area: "área fuera del rango",
   "figura vacia": "la figura se deshace al tomar el borde", cortada: "figura cortada por el borde de la región",
   alargamiento: "figura muy alargada", parecido: "no se parece lo suficiente a la plantilla",
-  "sin plantillas": "no hay plantillas de esa forma", salto: "salto grande desde la detección anterior"};
+  "sin plantillas": "no hay plantillas de esa forma", salto: "salto grande desde la detección anterior",
+  tamano: "cambió de tamaño de golpe: es otra figura"};
 //* [id, etiqueta, campo medido, umbral (sin el prefijo del detector), pasa(medido, umbral), sugerido(mín, máx), decimales]
+//* Márgenes de «Ajustar» (09-12-2026): pensados para ACERCAR o ALEJAR el objeto hasta el doble o
+//* la mitad de la distancia a la que se midió. El área va con el cuadrado de la distancia (×4 y
+//* ÷4), el ancho con la distancia (×2) y, de lejos, el contraste baja por el desenfoque.
 const FP_FILAS = [
-  ["contraste", "Contraste del objeto", "contraste", "contraste_min", (m, u) => m >= u, (lo, hi) => Math.floor(0.7 * lo), 0],
-  ["amin", "Área ≥ mínima [px]", "area", "area_min", (m, u) => m >= u, (lo, hi) => Math.floor(0.5 * lo), 0],
-  ["amax", "Área ≤ máxima [px]", "area", "area_max", (m, u) => m <= u, (lo, hi) => Math.ceil(2 * hi), 0],
-  ["ancho", "Ancho < máximo [px]", "ancho", "tam_max_px", (m, u) => m < u, (lo, hi) => Math.ceil(1.4 * hi) | 1, 0],
+  ["contraste", "Contraste del objeto", "contraste", "contraste_min", (m, u) => m >= u, (lo, hi) => Math.floor(0.6 * lo), 0],
+  ["amin", "Área ≥ mínima [px]", "area", "area_min", (m, u) => m >= u, (lo, hi) => Math.floor(lo / 4), 0],
+  ["amax", "Área ≤ máxima [px]", "area", "area_max", (m, u) => m <= u, (lo, hi) => Math.ceil(4 * hi), 0],
+  ["ancho", "Ancho < máximo [px]", "ancho", "tam_max_px", (m, u) => m < u, (lo, hi) => Math.ceil(2 * hi) | 1, 0],
   ["alarg", "Alargamiento ≤ máximo", "alarg", "alargamiento_max", (m, u) => m <= u, (lo, hi) => Math.ceil((1.3 * hi + 0.3) * 2) / 2, 2],
-  ["dist", "Parecido (distancia)", "dist", "dist_max", (m, u) => m <= u, (lo, hi) => +(1.3 * hi + 0.02).toFixed(2), 3],
+  ["dist", "Parecido (distancia)", "dist", "dist_max", (m, u) => m <= u, (lo, hi) => +(1.3 * hi + 0.03).toFixed(2), 3],
 ];
-const FP_FILA_DE_FALLA = {contraste: "contraste", alargamiento: "alarg", parecido: "dist", cortada: "cortada", salto: "salto"};
+const FP_FILA_DE_FALLA = {contraste: "contraste", alargamiento: "alarg", parecido: "dist", cortada: "cortada", salto: "salto",
+  tamano: "tamano"};
 const FP_EL = {};
 let fpDet = null;
 //* El contraste medido es el del objeto; si nada pasó el umbral, el máximo de la región, y las
@@ -756,7 +761,7 @@ function armarFP() {
     el.btn.addEventListener("click", () => { if (!fpFijar(fila)) ajMsg("Sin mediciones recientes para ajustar.", "warning"); });
     tb.appendChild(tr); FP_EL[id] = el;
   }
-  for (const [id, etq] of [["cortada", "Figura completa"], ["salto", "Salto entre cuadros [px]"]]) {
+  for (const [id, etq] of [["cortada", "Figura completa"], ["salto", "Salto entre cuadros [px]"], ["tamano", "Cambio de tamaño"]]) {
     const tr = document.createElement("tr"), el = {tr};
     el.lab = celda(tr); el.lab.textContent = etq;
     el.ahora = celda(tr, "num"); el.rango = celda(tr, "num"); el.umb = celda(tr, "num"); el.ok = celda(tr, "ok"); celda(tr);
@@ -788,6 +793,13 @@ function panelForma(e, det, porForma) {
     el.inp.disabled = el.btn.disabled = !AJ_EL[clave];
     if (document.activeElement !== el.inp && u !== undefined && u !== null) el.inp.value = u;
     ok(x === null || u === undefined ? null : pasa(+x, +u), el.ok);
+    //* Mientras se sigue, el detector amplía el rango de área alrededor del tamaño anterior
+    //* (continuidad): fuera del rango del tablero pero aceptada se marca «!» en ámbar, no ✕.
+    if ((id === "amin" || id === "amax") && m && m.area_lim && x !== null && el.ok.textContent === "✕"
+        && x >= m.area_lim[0] && x <= m.area_lim[1]) {
+      el.ok.textContent = "!"; el.ok.style.color = "var(--warning)";
+      el.ok.title = `Fuera del rango, pero se acepta mientras se sigue: hoy ${m.area_lim[0]}–${m.area_lim[1]} px por continuidad.`;
+    } else if (id === "amin" || id === "amax") el.ok.title = "";
     //* El ancho no es un filtro del detector: sólo limita el realce de contraste (un objeto más ancho
     //* puede igual pasar). Se avisa en ámbar, no como falla.
     if (id === "ancho" && el.ok.textContent === "✕") { el.ok.textContent = "!"; el.ok.style.color = "var(--warning)";
@@ -803,13 +815,18 @@ function panelForma(e, det, porForma) {
   fs.ahora.textContent = salto === null ? "—" : salto.toFixed(0); fs.rango.textContent = "";
   fs.umb.textContent = activo ? "≤ 80" : "apagado"; ok(salto === null ? null : (!activo || salto <= 80), fs.ok);
   fs.tr.classList.toggle("falla", filaFalla === "salto");
+  const ft = FP_EL.tamano, ra = m && m.razon_area != null ? m.razon_area : null, kt = +val[det + ".cambio_area_max"] || 0;
+  ft.ahora.textContent = ra === null ? "—" : "×" + ra.toFixed(2); ft.rango.textContent = "";
+  ft.umb.textContent = kt > 1 ? `÷${kt.toFixed(1)} a ×${kt.toFixed(1)}` : "apagado";
+  ok(ra === null ? null : (kt <= 1 || (ra <= kt && ra >= 1 / kt)), ft.ok);
+  ft.tr.classList.toggle("falla", filaFalla === "tamano");
   const est = $("fp-estado");
   if (!m) { est.textContent = "sin figura medida en la región"; est.style.color = ""; }
   else if (e.detectado) { est.textContent = "✓ pasa todas las etapas: detectado"; est.style.color = "var(--good)"; }
   else if (m.falla) { est.textContent = "✕ " + (FP_FALLAS[m.falla] || m.falla); est.style.color = "var(--critical)"; }
   else { est.textContent = "pasa las etapas, pero no se aceptó en este cuadro"; est.style.color = "var(--warning)"; }
   $("fp-nota").textContent = roiVal()["roi.activo"]
-    ? "Se mide la figura más grande dentro del recorte (círculo amarillo punteado). «Ajustar» fija el umbral a partir de los últimos 2 s, con margen."
+    ? "Se mide la figura más grande dentro del recorte (círculo amarillo punteado). «Ajustar» fija el umbral con lo medido en los últimos 2 s, con margen para acercar o alejar el objeto al doble o a la mitad de la distancia."
     : "Sin recorte: se mide la figura más grande de todo el cuadro, que puede no ser el objeto. Encierra el objeto con «Dibujar recorte».";
   $("fp-nota").title = $("fp-nota").textContent;
 }

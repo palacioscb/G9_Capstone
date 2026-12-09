@@ -98,8 +98,12 @@ class DeteccionForma:
     abrir_frac: float = 0.10      # quita lo más delgado que esta fracción de √área (el palo que sostiene al avión); 0 = no
     max_candidatos: int = 8       # figuras que se comparan por cuadro (las más grandes)
     reducir_busqueda: int = 2     # la búsqueda en el cuadro completo se hace a 1/2 de resolución
-    ventana_seguimiento: int = 224  # lado de la ventana en SEGUIMIENTO [px]; debe contener al objetivo completo
+    ventana_seguimiento: int = 224  # lado MÍNIMO de la ventana en SEGUIMIENTO [px]; crece con el objeto (~4 veces su largo)
     salto_max_px: float = 80.0
+    #* Mientras se sigue, el área no puede cambiar más que este factor respecto de la detección
+    #* anterior (09-12-2026): al acercar o alejar el objeto cambia de a poco; una figura del fondo
+    #* que se cruza, de golpe. 0 = sin este filtro.
+    cambio_area_max: float = 2.0
     #* dist_max, con las fotos del avión real (18-11-2026, celular, llevadas a 640x480): la vista
     #* desde arriba da 0,04–0,08 y la de lado 0,11–0,18; en las fotos de fondo sin avión, la figura
     #* más parecida queda en 0,21. El margen es estrecho: 0,18 acepta todo lo medido y nada del fondo.
