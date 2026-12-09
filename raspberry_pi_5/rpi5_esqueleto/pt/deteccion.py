@@ -543,7 +543,9 @@ class DetectorLuz:
 # ===========================================================================
 class DetectorForma:
     """Detector por FORMA sobre el plano Y: reconoce la silueta del objetivo, no su brillo ni
-    su color. Sirve para el avión (plantillas 'avion_*') y para un objeto circular ('circulo').
+    su color. Sirve para el avión (plantillas aprendidas 'avion_*') y para el objeto no
+    identificado, cuya silueta geométrica se elige en el tablero (círculo, triángulo, cuadrado,
+    pentágono, hexágono o estrella).
     """
     #* Requiere OpenCV (ya está en la RPi: lo usan el tablero y los scripts de cámara).
     #* Pasos, sobre la luminancia (no se usa el plano V ni ningún canal de color):
@@ -560,7 +562,9 @@ class DetectorForma:
     #! Un fondo liso da la silueta más limpia; con fondo recargado suben los rechazos.
     #* Las plantillas del avión no vienen incorporadas: se aprenden del avión real con
     #* herramientas/aprender_forma.py (formas.json). Sin plantillas de su familia, el detector
-    #* no entrega detecciones y lo dice en el motivo. La única incorporada es el círculo.
+    #* no entrega detecciones y lo dice en el motivo. Las incorporadas son siluetas geométricas
+    #* (círculo, triángulo, cuadrado, pentágono, hexágono, estrella): la del objeto no identificado
+    #* se elige en el tablero con el ajuste "ovni.formas".
     #? Sin validar aún con la cámara de la RPi: las plantillas vigentes salen de fotos de celular.
 
     def __init__(self, p_forma, banco=None):
@@ -571,7 +575,11 @@ class DetectorForma:
         self._descriptor, self._momentos, self._normalizar = descriptor, momentos, normalizar_afin
         self._nucleos = {}
         self.ultimo = None
-        self.diagnostico = []        # candidatos del último cuadro: (u, w, área, plantilla, distancia)
+        #* Candidatas del último cuadro, para el tablero y el ajuste en vivo:
+        #* (u, w, área, plantilla más parecida, distancia, alargamiento). El alargamiento se
+        #* publica porque es el canal de EXCENTRICIDAD, independiente del descriptor: la
+        #* normalización afín lo quita de la figura (toda elipse queda círculo) y se mide aparte.
+        self.diagnostico = []
         #* Para aprender formas (herramientas/aprender_forma.py): si es una lista, cada figura
         #* medida se agrega como dict con su descriptor y su contorno en píxeles del cuadro.
         self.detalle = None
@@ -617,7 +625,8 @@ class DetectorForma:
 
     def _candidatos(self, gris, esc, x0, y0):
         """Figuras de la región `gris` (reducida `esc` veces, con origen (x0, y0) en el cuadro).
-        Devuelve (lista de (distancia, u, w, área, plantilla), contraste máximo, nº de manchas)."""
+        Devuelve (lista de (distancia, u, w, área, plantilla, alargamiento), contraste máximo,
+        nº de manchas)."""
         salida, pico, n = [], 0, 0
         for con, g, signo in self._contraste(gris, esc):
             s, pk, nn = self._candidatos_de(con, esc, x0, y0, gris.shape, g, signo)
@@ -706,7 +715,7 @@ class DetectorForma:
                                      "contorno": np.array([x0, y0]) + pts * esc + (esc - 1) / 2.0})
             if nombre is None:
                 continue
-            salida.append((dist, u, w, int(mom[0] * e2), nombre))
+            salida.append((dist, u, w, int(mom[0] * e2), nombre, norm[1]))
         return salida, pico, len(manchas)
 
     def _en_ventana(self, img, centro):
@@ -747,23 +756,23 @@ class DetectorForma:
                     if fino:
                         cand = fino
                         break
-        self.diagnostico = [(c[1], c[2], c[3], c[4], c[0]) for c in cand[:5]]
+        self.diagnostico = [(c[1], c[2], c[3], c[4], c[0], c[5]) for c in cand[:5]]
         if not cand:
             if pico < p.contraste_min:
                 return Resultado(False, pico=pico, motivo="sin contraste sobre umbral")
             return Resultado(False, pico=pico, motivo="sin figuras del tamaño pedido" if n == 0 else "figuras muy alargadas")
         buenos = [c for c in cand if c[0] <= p.dist_max]
         if not buenos:
-            dist, u, w, area, nombre = cand[0]
+            dist, u, w, area, nombre, _ = cand[0]
             return Resultado(False, u, w, pico, area, motivo=f"ninguna figura parecida (mejor: {nombre}, d={dist:.2f})",
                              forma=nombre, dist=dist)
         if self.ultimo is not None:
             cerca = [c for c in buenos if np.hypot(c[1] - self.ultimo[0], c[2] - self.ultimo[1]) <= p.salto_max_px]
             if not cerca:
-                dist, u, w, area, nombre = buenos[0]
+                dist, u, w, area, nombre, _ = buenos[0]
                 salto = float(np.hypot(u - self.ultimo[0], w - self.ultimo[1]))
                 return Resultado(False, u, w, pico, area, motivo=f"salto {salto:.0f} px", forma=nombre, dist=dist)
             buenos = cerca
-        dist, u, w, area, nombre = buenos[0]
+        dist, u, w, area, nombre, _ = buenos[0]
         conf = float(np.clip(1.0 - dist / max(p.dist_max, 1e-6), 0.0, 1.0)) * 0.5 + 0.5
         return Resultado(True, u, w, pico, area, conf, forma=nombre, dist=dist)

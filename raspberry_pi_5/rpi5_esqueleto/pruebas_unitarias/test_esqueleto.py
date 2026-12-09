@@ -744,7 +744,15 @@ def test_formas_descriptor_de_fourier_invariante():
     assert fm.distancia(fm.descriptor(cuadrado), banco.plantillas["prueba_flecha"]) > 0.30
     assert fm.distancia(banco.plantillas["prueba_flecha"], banco.plantillas["circulo"]) > 0.40
     assert banco.mejor(fm.descriptor(fm.transformar(avion, 90, 1.2)), ("prueba",))[0] == "prueba_flecha"
-    assert fm.INCORPORADAS == ("circulo",)                           # no hay aviones genéricos incorporados
+    #* Las incorporadas son sólo siluetas GEOMÉTRICAS, para el objeto no identificado: ninguna es
+    #* un avión (las vistas del avión se aprenden). Y cada una debe quedar lejos de las demás, o el
+    #* nombre que informa el detector no significa nada.
+    assert set(fm.INCORPORADAS) == {"circulo", "triangulo", "cuadrado", "pentagono", "hexagono", "estrella"}
+    assert not any(n.startswith("avion") for n in fm.INCORPORADAS)   # no hay aviones genéricos incorporados
+    assert fm.distancia(fm.descriptor(cuadrado), banco.plantillas["cuadrado"]) < 0.01   # el cuadrado de arriba
+    for n in ("triangulo", "cuadrado", "estrella"):                  # las que se distinguen con ruido real
+        otras = [fm.distancia(banco.plantillas[n], banco.plantillas[m]) for m in fm.INCORPORADAS if m != n]
+        assert min(otras) > 0.10, (n, min(otras))
     assert banco.mejor(fm.descriptor(avion), ("avion",)) == (None, math.inf)   # sin vistas aprendidas del avión
 
 
