@@ -35,7 +35,9 @@ que el módulo de Fourier ya ignora. Con esto toda elipse queda convertida en c�
 #* para poder descartar figuras demasiado delgadas (un palo, un borde).
 #! No hay siluetas de avión incorporadas (retiradas el 18-11-2026: eran dibujos genéricos que
 #! no calzaban con el avión real). Las vistas del avión se APRENDEN del avión real con
-#! herramientas/aprender_forma.py y quedan en formas.json. La única incorporada es el círculo.
+#! herramientas/aprender_forma.py y quedan en formas.json. Las incorporadas son sólo siluetas
+#! GEOMÉTRICAS (círculo, triángulo, cuadrado, pentágono, hexágono, estrella), para el objeto no
+#! identificado; ninguna es un avión.
 import json
 import math
 import os
@@ -126,15 +128,48 @@ def alargamiento(contorno):
 # ---------------------------------------------------------------------------
 #* Siluetas incorporadas (polígonos en unidades arbitrarias; sólo importa la forma)
 # ---------------------------------------------------------------------------
-def poligono(nombre):
-    """Polígono de una silueta incorporada. Sólo hay una: 'circulo'."""
-    if nombre == "circulo":
-        a = np.linspace(0, 2 * np.pi, 96, endpoint=False)
+#* Razón de la estrella regular de 5 puntas (pentagrama): cos 72° / cos 36° = 1/φ² ≈ 0,382.
+RAZON_ESTRELLA = math.cos(math.radians(72)) / math.cos(math.radians(36))
+
+
+def _regular(lados, radio_int=None, giro=0.0):
+    """Polígono regular de `lados` vértices, inscrito en el círculo de radio 1. Con `radio_int`
+    sale una ESTRELLA de `lados` puntas: se alternan el radio 1 (puntas) y `radio_int` (valles).
+    El `giro` no cambia el descriptor (es invariante al giro): sólo deja la figura derecha si
+    alguien la dibuja para revisarla."""
+    if radio_int is None:
+        a = np.linspace(0, 2 * np.pi, lados, endpoint=False) + giro
         return np.c_[np.cos(a), np.sin(a)]
-    raise KeyError(nombre)
+    a = np.linspace(0, 2 * np.pi, 2 * lados, endpoint=False) + giro
+    r = np.where(np.arange(2 * lados) % 2 == 0, 1.0, float(radio_int))
+    return np.c_[r * np.cos(a), r * np.sin(a)]
 
 
-INCORPORADAS = ("circulo",)
+#* Siluetas geométricas incorporadas, para el objeto no identificado: se elige una en el tablero
+#* (ajuste "ovni.formas"). Cada una vale para TODAS sus imágenes afines, porque la normalización
+#* afín quita el aplastamiento antes de comparar: "circulo" acepta también elipses y discos
+#* inclinados, "cuadrado" acepta rombos y rectángulos, y así.
+#* Lo que las separa es el ORDEN DE SIMETRÍA: una figura de simetría rotacional de orden k sólo
+#* tiene energía en los armónicos n = 1 + m·k, así que triángulo, cuadrado, pentágono, hexágono y
+#* estrella de 5 puntas caen en armónicos distintos. El círculo es el caso k -> infinito.
+_INCORPORADAS = {
+    "circulo":   lambda: _regular(96),
+    "triangulo": lambda: _regular(3, giro=math.pi / 2),
+    "cuadrado":  lambda: _regular(4, giro=math.pi / 4),
+    "pentagono": lambda: _regular(5, giro=math.pi / 2),
+    "hexagono":  lambda: _regular(6),
+    "estrella":  lambda: _regular(5, RAZON_ESTRELLA, giro=math.pi / 2),
+}
+
+
+def poligono(nombre):
+    """Polígono de una silueta incorporada (ver INCORPORADAS)."""
+    if nombre not in _INCORPORADAS:
+        raise KeyError(nombre)
+    return _INCORPORADAS[nombre]()
+
+
+INCORPORADAS = tuple(_INCORPORADAS)
 
 
 class BancoDeFormas:

@@ -40,6 +40,7 @@ from pt.control import ReferenciaVisual
 from pt.barrido import Barrido
 from pt.enlace import EnlaceNulo, EnlaceTrama, EnlaceSimulado
 from pt.registro import Registro, Grabacion
+from pt.formas import INCORPORADAS
 
 #* Carpeta donde van los CSV cuando se piden (--registro, y las grabaciones del tablero).
 CARPETA_REGISTROS = "registros"
@@ -78,9 +79,11 @@ def argumentos():
     ap.add_argument("--detector", choices=list(DETECTORES), default="rojo",
                     help="rojo = láser rojo (plano V); luz = flash del celular; avion = avión por FORMA (plano Y); "
                          "ovni = objeto circular por forma; avion_rojo = avión por color; brillo = original")
-    ap.add_argument("--objeto", choices=["punto", "circulo"], default="punto",
-                    help="fuente sintética: qué se dibuja. punto = láser; circulo = silueta oscura sobre fondo claro "
-                         "(para --detector ovni). El avión no se simula: se prueba con cuadros reales")
+    ap.add_argument("--objeto", choices=["punto"] + list(INCORPORADAS), default="punto",
+                    help="fuente sintética: qué se dibuja. punto = láser; cualquier silueta incorporada "
+                         "(circulo, triangulo, cuadrado, pentagono, hexagono, estrella) = figura oscura sobre fondo "
+                         "claro, girando e inclinándose, para probar --detector ovni sin el objeto real. "
+                         "El avión no se simula: se prueba con cuadros reales")
     ap.add_argument("--enlace", choices=["nulo", "simulado", "trama"],
                     help="nulo: sin actuadores; simulado: ESP32 y ejes simulados; trama: ESP32 real. "
                          "Por defecto: trama con la cámara (si no hay puerto serie, sigue sin ESP32) y nulo con la sintética")
@@ -262,6 +265,13 @@ def lista_de_ajustes(a, P, con_camara):
                    detector=nombre, ayuda="El objetivo debe ser más angosto que esto en su parte más gruesa."),
             Ajuste(f"{nombre}.area_min", "Área mínima", "Detector", "int", pf.area_min, 30, 5000, 10, "px",
                    detector=nombre),
+            #! Sin perilla, un objetivo grande o cercano se rechazaba en silencio con el motivo
+            #! "sin figuras del tamaño pedido": area_max son 40.000 px, un cuadrado de 200x200 (13 %
+            #! del cuadro a 640x480). Pasa con el objeto no identificado, que puede verse grande.
+            Ajuste(f"{nombre}.area_max", "Área máxima", "Detector", "int", pf.area_max, 2000, 300000, 1000, "px",
+                   detector=nombre,
+                   ayuda="Se descartan las figuras más grandes que esto. Subirlo si el objetivo se ve grande o cerca y el "
+                         "motivo dice «sin figuras del tamaño pedido»; bajarlo si entran paredes o el fondo completo."),
             Ajuste(f"{nombre}.alargamiento_max", "Alargamiento máximo (largo/ancho)", "Detector", "float", float(pf.alargamiento_max),
                    2.0, 20.0, 0.5, detector=nombre,
                    ayuda="Se descartan las figuras más alargadas que esto (motivo «figuras muy alargadas»). De lejos las alas se pierden y el "
@@ -275,6 +285,19 @@ def lista_de_ajustes(a, P, con_camara):
                    ayuda="Borra lo más delgado que esta fracción de √área (el palo que sostiene al avión). 0 = no borra nada. "
                          "Muy alto se come las alas."),
         )],
+        #* Forma del objeto no identificado: se elige acá, no hay un detector por cada figura.
+        #? Separación entre siluetas (matriz medida el 09-12-2026): hexágono y pentágono quedan a
+        #? 0,045 y 0,068 del círculo, menos que la dispersión de una figura real entre cuadros
+        #? (0,04-0,11). Con ruido de cámara sólo se distinguen círculo, triángulo, cuadrado y
+        #? estrella; las otras dos se ofrecen igual, pero su nombre no es confiable.
+        Ajuste("ovni.formas", "Forma del ovni", "Detector", "opcion", "circulo",
+               opciones=tuple(INCORPORADAS) + ("cualquiera",), detector="ovni",
+               ayuda="Silueta con que se compara. La normalización afín quita el aplastamiento, así que cada una "
+                     "acepta sus versiones inclinadas: «circulo» acepta elipses y discos ladeados, «cuadrado» "
+                     "acepta rombos. «cualquiera» prueba todas y el panel Candidatas muestra cuál calzó. "
+                     "Para las figuras con puntas (triangulo, estrella) subir el parecido exigido a 0,15-0,20. "
+                     "Ojo: hexágono y pentágono están a 0,045 y 0,068 del círculo, menos que el ruido de una "
+                     "figura real, así que entre esas tres el nombre elegido no es confiable."),
         *[Ajuste(f"{nombre}.salto_activo", "Rechazar saltos entre cuadros", "Detector", "bool", True,
                  detector=nombre,
                  ayuda="Activa: se descarta una detección que cae a más de salto_max_px (80 px) de la anterior. "
@@ -450,7 +473,18 @@ class AjustesEnVivo:
             self.recorte.fijar(clave, valor)
         else:                                        # "<detector>.<atributo>": umbral de un detector
             nombre_det, atributo = clave.split(".", 1)
-            if atributo == "salto_activo":
+            if atributo == "formas":
+                #* El tablero entrega UN nombre; de_la_familia() acepta un string o una tupla, así que
+                #* basta pasarlo tal cual. "cualquiera" se traduce a todas las siluetas incorporadas y
+                #* el detector se queda con la más parecida (banco.mejor).
+                self.params_det[nombre_det].formas = INCORPORADAS if valor == "cualquiera" else valor
+                #! Se reinicia el detector DUEÑO del parámetro, no el activo: la forma del ovni se
+                #! puede cambiar mientras se está siguiendo otro objetivo. Puede no existir si falta
+                #! OpenCV (crear_detectores lo avisa al partir).
+                duenio = self.detectores.get(nombre_det)
+                if duenio is not None:
+                    duenio.reiniciar()           #* otra figura: la ventana de seguimiento ya no vale
+            elif atributo == "salto_activo":
                 #* No es un campo de los parámetros: se conmuta salto_max_px entre su valor original y
                 #* SALTO_DESACTIVADO. Los detectores lo leen en cada cuadro, así que no hay que reiniciarlos.
                 pd = self.params_det[nombre_det]
@@ -612,7 +646,8 @@ class MonitorRed:
         self.ref_px = None
         self.urls = self.srv.iniciar()
 
-    def publicar(self, c, r, estado, pose, med, e, consigna, tel, lat, dpan, dtilt, fps, sup, barrido=None):
+    def publicar(self, c, r, estado, pose, med, e, consigna, tel, lat, dpan, dtilt, fps, sup, barrido=None,
+                 det=None):
         if self.t0_ns is None:
             self.t0_ns = c.t_exp_ns
         nan = float("nan")
@@ -654,6 +689,14 @@ class MonitorRed:
                 #* Mando: motores, referencia manual, ganancias del PI, ventana de consola y grabaciones.
                 "mando": self.mando.estado() if self.mando else None,
                 "cam": {"exp_us": c.meta.get("ExposureTime"), "gan": c.meta.get("AnalogueGain")},
+                #* Candidatas que midió el detector por forma en este cuadro, de la más parecida a la
+                #* menos: posición, área, plantilla elegida, distancia y ALARGAMIENTO. El dato ya se
+                #* calculaba en DetectorForma.diagnostico y no se publicaba, así que los umbrales se
+                #* ajustaban a ciegas: se veía que no detectó, pero no qué figuras había ni por qué
+                #* perdieron. Los demás detectores no tienen el atributo y aquí queda en None.
+                "cand": [{"u": round(u, 1), "w": round(w, 1), "area": int(ar), "forma": nom,
+                          "dist": round(ds, 3), "alarg": round(min(al, 999.0), 2)}
+                         for (u, w, ar, nom, ds, al) in (getattr(det, "diagnostico", None) or [])[:3]] or None,
             })
         if self.cada_imagen and c.k % self.cada_imagen == 0 and self.srv.quiere_imagen():
             self.srv.publicar_imagen(np.ascontiguousarray(c.img).copy())
@@ -974,7 +1017,7 @@ def main():
             t_prev_fps = ahora
             if mon:
                 mon.publicar(c, r, estado, pose, med, e, consigna, tel, lat, dpan, dtilt, fps, sup,
-                             barrido=barrido.estado() if estado == Estado.BARRIDO else None)
+                             barrido=barrido.estado() if estado == Estado.BARRIDO else None, det=det)
             if vista:
                 if not vista.mostrar(c.img, r, estado, pose, consigna, fps):
                     motivo_fin = "ventana cerrada"
