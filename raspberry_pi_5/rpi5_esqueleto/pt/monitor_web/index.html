@@ -33,6 +33,7 @@ header h1 { font-size: 16px; margin: 0 8px 0 0; font-weight: 650; }
 .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
   font-weight: 600; font-size: 13px; border: 1px solid var(--ring); background: var(--surface-2); }
 .pill .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.pill[hidden] { display: none; }    /* inline-flex pisa al atributo hidden */
 .pill[data-s="good"] .dot { background: var(--good); }
 .pill[data-s="warning"] .dot { background: var(--warning); }
 .pill[data-s="serious"] .dot { background: var(--serious); }
@@ -142,6 +143,11 @@ pre { margin: 0; font-size: 12px; white-space: pre-wrap; color: var(--ink-2); ma
 .md-fila select { background: var(--surface-2); color: var(--ink); border: 1px solid var(--ring); border-radius: 6px;
   padding: 4px 6px; font: inherit; font-size: 13px; }
 .btn.pri { background: var(--s1); color: #fff; border-color: var(--s1); }
+/* Protecciones (09-12-2026): casillas en una grilla de 2 columnas; apagada = en color de alerta. */
+.md-prot { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; margin-bottom: 8px; font-size: 13px; }
+.md-prot label { display: flex; align-items: center; gap: 6px; color: var(--ink); }
+.md-prot label.apagada { color: var(--warning); font-weight: 600; }
+.md-prot input { width: 16px; height: 16px; accent-color: var(--s1); }
 .btn.paro { background: var(--critical); color: #fff; border-color: var(--critical); font-weight: 650; }
 /* Aviso accionable (03-12-2026): aparece arriba cuando hay algo que hacer, para no tener que
    buscar el botón en la tarjeta «Plataforma»: salir de MODO_SEGURO, habilitar y fijar el cero. */
@@ -163,6 +169,7 @@ pre { margin: 0; font-size: 12px; white-space: pre-wrap; color: var(--ink-2); ma
   <span class="pill" id="p-modo"><span class="dot"></span>Supervisor: <span id="t-modo">—</span></span>
   <span class="pill" id="p-esp"><span class="dot"></span>ESP32: <span id="t-esp">—</span></span>
   <span class="pill" id="p-mot"><span class="dot"></span><span id="t-mot">—</span></span>
+  <span class="pill" id="p-prot" hidden><span class="dot"></span><span id="t-prot">—</span></span>
   <span class="sep"></span>
   <span class="meta num" id="t-meta">—</span>
 </header>
@@ -325,6 +332,20 @@ pre { margin: 0; font-size: 12px; white-space: pre-wrap; color: var(--ink-2); ma
         <div class="md-fila">Prueba de signos:<button class="btn" data-signos="pan">pan</button><button class="btn" data-signos="tilt">tilt</button></div>
         <div class="md-fila"><button class="btn" id="md-cero" title="Corta los motores y fija θ = 0 en la posición actual. Queda guardado en el ESP32">Fijar cero aquí</button></div>
       </div>
+      <div class="md-g"><h3>Protecciones y límites de recorrido</h3>
+        <div class="md-prot" id="md-prot">
+          <label title="Finales de carrera de pan: al pisarse (o cortarse el cable) cortan los motores"><input type="checkbox" data-prot="topes_pan">topes pan</label>
+          <label title="Finales de carrera de tilt"><input type="checkbox" data-prot="topes_tilt">topes tilt</label>
+          <label title="Falla si el eje pasa 5° más allá de sus límites. Apagada, la referencia se sigue recortando a los límites"><input type="checkbox" data-prot="limites">límites</label>
+          <label title="Falla si los pasos enviados y el AS5600 difieren más de 2°"><input type="checkbox" data-prot="pasos">pérdida de pasos</label>
+        </div>
+        <div class="md-fila"><b>pan</b><label for="md-lim-pan-min">mín [°]</label><input id="md-lim-pan-min" type="number" step="1" min="-90" max="90">
+          <label for="md-lim-pan-max">máx [°]</label><input id="md-lim-pan-max" type="number" step="1" min="-90" max="90"></div>
+        <div class="md-fila"><b>tilt</b><label for="md-lim-tilt-min">mín [°]</label><input id="md-lim-tilt-min" type="number" step="1" min="-90" max="90">
+          <label for="md-lim-tilt-max">máx [°]</label><input id="md-lim-tilt-max" type="number" step="1" min="-90" max="90"></div>
+        <div class="md-fila"><button class="btn" id="md-lim-ir" title="Quedan guardados en el ESP32. Si el eje quedaría fuera, el ESP32 los rechaza">Aplicar límites</button></div>
+        <div class="sub num" id="md-prot-est">Esperando la configuración del ESP32…</div>
+      </div>
       <div class="md-g"><h3>Grabar experimento</h3>
         <div class="md-fila"><input id="md-etq" type="text" maxlength="32" placeholder="etiqueta, p. ej. A_sin_ff" aria-label="Etiqueta de la grabación">
           <button class="btn pri" id="md-grabar">Grabar</button><button class="btn" data-md="detener_grabacion">Detener</button></div>
@@ -333,7 +354,7 @@ pre { margin: 0; font-size: 12px; white-space: pre-wrap; color: var(--ink-2); ma
       </div>
     </div>
     <pre id="md-hist"></pre>
-    <div class="sub" style="margin-top:6px">Estado, cero, prueba de signos y ganancias usan la consola del ESP32: el enlace se pausa cerca de 2 s (4 s en la prueba de signos) y sigue solo; la respuesta aparece en «Mensajes del ESP32». Las ganancias no quedan guardadas en el ESP32: al reiniciarlo vuelven las de config.h. <b>Cualquier equipo conectado a esta red puede mover la plataforma.</b></div>
+    <div class="sub" style="margin-top:6px">Estado, cero, prueba de signos y ganancias usan la consola del ESP32: el enlace se pausa cerca de 2 s (4 s en la prueba de signos) y sigue solo; la respuesta aparece en «Mensajes del ESP32». Las ganancias no quedan guardadas en el ESP32: al reiniciarlo vuelven las de config.h. Protecciones y límites viajan sin pausar el enlace: los límites quedan guardados en el ESP32 y las protecciones vuelven todas a activas al reiniciarlo. No se pueden apagar el sensor, nFAULT ni el watchdog del enlace. <b>Cualquier equipo conectado a esta red puede mover la plataforma.</b></div>
   </section>
 
   <section class="card">
@@ -644,7 +665,8 @@ function tarjetas() {
   barraU("pan", last("w_pan")); barraU("tilt", last("w_tilt"));
   $("u-max").textContent = `Barra a escala de ω_max = ±${CFG.omega_max || 180} °/s`;
   const fb = e.fallas || 0;
-  barraLim("pan", pm, rp, CFG.lim_pan, fb & 0x10); barraLim("tilt", tm, rt, CFG.lim_tilt, fb & 0x20);
+  const LIM = e.lim || {pan: CFG.lim_pan, tilt: CFG.lim_tilt};     //* vigentes (pueden venir del ESP32)
+  barraLim("pan", pm, rp, LIM.pan, fb & 0x10); barraLim("tilt", tm, rt, LIM.tilt, fb & 0x20);
   $("fl").innerHTML = FALLAS.map(([b, n]) => `<div class="flag ${fb & b ? "on" : ""}"><b>${fb & b ? "✕" : "✓"}</b>${n}</div>`).join("")
     + `<div class="flag ${(CFG.enlace !== "nulo" && e.enlace_ok === false && e.modo !== "FINALIZADO") ? "on" : ""}"><b>${(CFG.enlace !== "nulo" && e.enlace_ok === false && e.modo !== "FINALIZADO") ? "✕" : "✓"}</b>Enlace RPi–ESP32</div>`
     + `<div class="flag ${e.modo === "MODO_SEGURO" ? "on" : ""}"><b>${e.modo === "MODO_SEGURO" ? "✕" : "✓"}</b>Modo seguro</div>`;
@@ -726,6 +748,17 @@ function armarMando() {
     if (window.confirm("¿Fijar θ = 0 en la posición actual de los dos ejes?\n\nLos motores ya están cortados: centra la plataforma a mano antes de aceptar. El cero queda guardado en el ESP32.")) mdEnviar({accion: "cero"});
   });
   $("md-pv-tipo").addEventListener("change", () => { if ($("md-pv-tipo").value === "circulo") $("md-pv-eje").value = "ambos"; });
+  //* Protecciones: cada casilla manda las cuatro (estado completo). Apagar una pide confirmación.
+  $("md-prot").addEventListener("change", ev => {
+    const c = ev.target; if (!c.dataset || !c.dataset.prot) return;
+    if (!c.checked && !window.confirm(`¿Apagar la protección «${c.parentElement.textContent.trim()}»?\n\n` +
+        "El ESP32 deja de cortar los motores por esa causa hasta volver a activarla (o hasta reiniciarlo).")) {
+      c.checked = true; return;
+    }
+    const cuerpo = {accion: "protecciones"};
+    for (const x of document.querySelectorAll("#md-prot input")) cuerpo[x.dataset.prot] = x.checked;
+    mdEnviar(cuerpo);
+  });
   $("md-card").addEventListener("click", ev => {
     const b = ev.target.closest("button"); if (!b) return;
     if (b.dataset.md) mdEnviar({accion: b.dataset.md});
@@ -743,13 +776,58 @@ function armarMando() {
       if (amplitud === null || frecuencia === null || duracion === null) mdMsg("Escribe A, f y duración.", "warning");
       else mdEnviar({accion: "prueba_virtual", tipo: $("md-pv-tipo").value, eje: $("md-pv-eje").value,
                      modo: $("md-pv-modo").value, amplitud, frecuencia, duracion});
+    } else if (b.id === "md-lim-ir") {
+      const v = {}; let falta = false;
+      for (const e of ["pan", "tilt"]) for (const k of ["min", "max"]) { v[`${e}_${k}`] = mdNum(`md-lim-${e}-${k}`); if (v[`${e}_${k}`] === null) falta = true; }
+      if (falta) mdMsg("Escribe los cuatro límites.", "warning");
+      else mdEnviar({accion: "limites", ...v});
     } else if (b.id === "md-grabar") {
       const etiqueta = $("md-etq").value.trim();
       if (!etiqueta) mdMsg("Escribe una etiqueta para la grabación.", "warning"); else mdEnviar({accion: "grabar", etiqueta});
     }
   });
 }
-let mdGanTxt = null, mdGrabsTxt = null, mdLimPuesto = false;
+let mdGanTxt = null, mdGrabsTxt = null, mdLimTxt = null, mdCfgTxt = null;
+//* Protecciones y límites que informa el ESP32 (EST.esp_cfg, trama CONFIG_ESP). La píldora del
+//* encabezado avisa siempre que hay alguna apagada, aunque la tarjeta Plataforma no esté a la vista.
+const PROT = [["topes_pan", 0x01, "topes pan"], ["topes_tilt", 0x02, "topes tilt"], ["limites", 0x04, "límites"], ["pasos", 0x08, "pérdida de pasos"]];
+function sincronizarProt(e) {
+  const cfg = e.esp_cfg, p = $("p-prot");
+  if (!cfg) {
+    p.hidden = !(CFG.enlace === "trama" && e.esp32);   // con ESP32 real sin la trama: firmware antiguo
+    $("t-prot").textContent = "Protecciones: sin datos"; pill("p-prot", "neutral");
+    p.title = "El firmware del ESP32 no informa protecciones ni límites (anterior al 09-12-2026)";
+    $("md-prot-est").textContent = "El ESP32 no informa protecciones ni límites: cargar el firmware del 09-12-2026.";
+    for (const x of document.querySelectorAll("#md-prot input")) x.disabled = true;
+    $("md-lim-ir").disabled = true;
+    return;
+  }
+  const apagadas = PROT.filter(([, b]) => !(cfg.prot & b)).map(([, , n]) => n);
+  p.hidden = false;
+  $("t-prot").textContent = apagadas.length ? `Protecciones: ${apagadas.length} apagada${apagadas.length > 1 ? "s" : ""}` : "Protecciones activas";
+  p.title = apagadas.length ? "Apagadas: " + apagadas.join(", ") : "Topes, límites y pérdida de pasos activos";
+  pill("p-prot", apagadas.length ? "warning" : "good");
+  const txt = JSON.stringify(cfg);
+  if (txt === mdCfgTxt) return;
+  mdCfgTxt = txt;
+  //* Las casillas muestran lo VIGENTE en el ESP32 (llega ≤ 1 s después de cada clic).
+  for (const x of document.querySelectorAll("#md-prot input")) {
+    const [, b] = PROT.find(([n]) => n === x.dataset.prot);
+    x.disabled = false; x.checked = !!(cfg.prot & b);
+    x.parentElement.classList.toggle("apagada", !x.checked);
+  }
+  $("md-lim-ir").disabled = false;
+  const L = cfg.lim, lTxt = JSON.stringify(L);
+  if (lTxt !== mdLimTxt) {                  // sólo cuando cambian: no pisa lo que se está escribiendo
+    mdLimTxt = lTxt;
+    for (const ej of ["pan", "tilt"]) { $(`md-lim-${ej}-min`).value = +L[ej][0].toFixed(2); $(`md-lim-${ej}-max`).value = +L[ej][1].toFixed(2); }
+    $("md-rpan").min = L.pan[0]; $("md-rpan").max = L.pan[1]; $("md-rtilt").min = L.tilt[0]; $("md-rtilt").max = L.tilt[1];
+  }
+  $("md-prot-est").textContent = `Vigentes en el ESP32: pan [${L.pan[0].toFixed(1)}, ${L.pan[1].toFixed(1)}]°, ` +
+    `tilt [${L.tilt[0].toFixed(1)}, ${L.tilt[1].toFixed(1)}]° (${cfg.guardados ? "guardados" : "de config.h"})` +
+    (apagadas.length ? ` · APAGADAS: ${apagadas.join(", ")}` : "");
+  $("md-prot-est").style.color = apagadas.length ? "var(--warning)" : "";
+}
 function sincronizarMando(m) {
   if (!m || $("md-card").hidden) return;
   $("t-mot").textContent = m.motores ? "Motores HABILITADOS" : "Motores cortados"; pill("p-mot", m.motores ? "serious" : "neutral");
@@ -757,10 +835,6 @@ function sincronizarMando(m) {
   $("md-cons").textContent = m.consola ? "Consola del ESP32 en uso: enlace en pausa…" : ""; $("md-cons").style.color = "var(--warning)";
   $("md-manual").textContent = m.manual ? `MANUAL: pan ${m.manual[0].toFixed(2)}°, tilt ${m.manual[1].toFixed(2)}°` : "siguiendo al objetivo";
   $("md-manual").style.color = m.manual ? "var(--warning)" : "";
-  if (!mdLimPuesto && m.lim) {
-    mdLimPuesto = true;
-    $("md-rpan").min = m.lim.pan[0]; $("md-rpan").max = m.lim.pan[1]; $("md-rtilt").min = m.lim.tilt[0]; $("md-rtilt").max = m.lim.tilt[1];
-  }
   const g = m.gan || {}, gTxt = JSON.stringify(g);
   if (gTxt !== mdGanTxt) {                  // sólo cuando cambian: no pisa lo que se está escribiendo
     mdGanTxt = gTxt;
@@ -921,7 +995,7 @@ function bucle() {
     else if (dt < 1000) { $("t-con").textContent = pausado ? "En vivo (gráficos en pausa)" : "En vivo"; pill("p-con", "good"); }
     else { $("t-con").textContent = `Sin datos hace ${(dt / 1000).toFixed(0)} s`; pill("p-con", "warning"); }
   }
-  if (sucio && D) { sucio = false; for (const c of CHARTS) dibujar(c); tarjetas(); if (!videoActivo) dibujarImagen(); sincronizarAjustes(EST.aj); sincronizarMando(EST.mando); }
+  if (sucio && D) { sucio = false; for (const c of CHARTS) dibujar(c); tarjetas(); if (!videoActivo) dibujarImagen(); sincronizarAjustes(EST.aj); sincronizarMando(EST.mando); if (!$("md-card").hidden) sincronizarProt(EST); }
   requestAnimationFrame(bucle);
 }
 

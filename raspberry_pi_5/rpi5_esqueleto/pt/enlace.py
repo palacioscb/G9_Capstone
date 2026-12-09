@@ -29,7 +29,14 @@ CABECERA = b"\xAA\x55"
 TIPO_CONSIGNA_OMEGA = 0x01     # heredado: 2 x float32 LE, ω pan y tilt [°/s]
 TIPO_CONSIGNA_THETA = 0x02     # 4 x float32 LE: θref pan, θref tilt [°], ωff pan, ωff tilt [°/s]
 TIPO_COMANDO = 0x03            # 1 B: código
+TIPO_CONFIG = 0x04             # 0 B (pedir) o 17 B: protecciones + límites (09-12-2026)
 TIPO_TELEMETRIA = 0x81         # 31 B, ver leer_telemetria()
+TIPO_CONFIG_ESP = 0x82         # 18 B: protecciones y límites VIGENTES en el ESP32, ver leer_config()
+
+#* Protecciones desactivables del firmware (bits PROT_* de esp32_pan_tilt/include/config.h).
+#* 1 = activa. No se guardan en el ESP32: al reiniciarlo vuelven todas.
+PROTECCIONES = {"topes_pan": 0x01, "topes_tilt": 0x02, "limites": 0x04, "pasos": 0x08}
+PROT_TODAS = 0x0F
 
 CMD_HABILITAR, CMD_DESHABILITAR, CMD_RETENER, CMD_CERO = 1, 2, 3, 4
 
@@ -85,6 +92,30 @@ def trama_consigna_theta(seq, ref_pan, ref_tilt, wff_pan=0.0, wff_tilt=0.0):
 
 def trama_comando(seq, codigo):
     return armar_trama(seq, TIPO_COMANDO, bytes([codigo & 0xFF]))
+
+
+FORMATO_CONFIG = "<Bffff"                 # 17 B: protecciones, pan mín/máx, tilt mín/máx
+FORMATO_CONFIG_ESP = "<BffffB"            # 18 B: lo mismo + origen de los límites
+
+
+def trama_config(seq, prot=None, lim_pan=None, lim_tilt=None):
+    """CONFIG: sin argumentos sólo pide la configuración; con los tres, la fija."""
+    if prot is None:
+        return armar_trama(seq, TIPO_CONFIG, b"")
+    return armar_trama(seq, TIPO_CONFIG, struct.pack(FORMATO_CONFIG, prot & 0xFF, lim_pan[0], lim_pan[1],
+                                                     lim_tilt[0], lim_tilt[1]))
+
+
+def leer_config(carga: bytes) -> dict:
+    """CONFIG_ESP -> {"prot": bits, "lim": {"pan": [mín, máx], "tilt": [...]}, "guardados": bool}."""
+    p, a, b, c, d, g = struct.unpack(FORMATO_CONFIG_ESP, carga)
+    return {"prot": p, "lim": {"pan": [a, b], "tilt": [c, d]}, "guardados": bool(g)}
+
+
+def trama_config_esp(seq, cfg) -> bytes:
+    """Sólo para pruebas: arma una CONFIG_ESP como lo haría el ESP32."""
+    return armar_trama(seq, TIPO_CONFIG_ESP, struct.pack(
+        FORMATO_CONFIG_ESP, cfg["prot"], *cfg["lim"]["pan"], *cfg["lim"]["tilt"], int(cfg.get("guardados", 0))))
 
 
 @dataclass
@@ -234,6 +265,12 @@ class _SinMando:
     def fijar_ganancias(self, eje, kp, ki):
         return False, self._MOTIVO
 
+    #* Protecciones y límites del ESP32 (09-12-2026): sin ESP32 no hay nada que informar.
+    config_esp = None
+
+    def configurar(self, prot=None, lim_pan=None, lim_tilt=None):
+        return False, self._MOTIVO
+
 
 class EnlaceNulo(_SinMando):
     """Sin actuadores: la cámara se considera fija en (0°, 0°) y no se envía nada."""
@@ -315,6 +352,10 @@ class EnlaceTrama:
         self._cons = None                                # ventana de consola en curso
         self.t_fin_consola = 0.0
         self.ganancias = {}                              # {"pan": (Kp, Ki), "tilt": (Kp, Ki)}, leídas del firmware
+        #* Protecciones y límites VIGENTES en el ESP32 (trama CONFIG_ESP): el ESP32 la manda sola una
+        #* vez por segundo mientras recibe tramas, así que no hace falta pedirla al partir.
+        #* None = todavía no llega, o el firmware es anterior al 09-12-2026 y no la manda.
+        self.config_esp = None
         self._corriendo = True
         self._hilo = threading.Thread(target=self._leer, daemon=True)
         self._hilo.start()
@@ -440,6 +481,8 @@ class EnlaceTrama:
                 self.telemetria = tel
                 self.t_ult_tel = time.monotonic()
                 self.tramas_rx += 1
+            elif tipo == TIPO_CONFIG_ESP and len(carga) == 18:
+                self.config_esp = leer_config(carga)
         return buf
 
     # ---- envío ---------------------------------------------------------------------------
@@ -510,6 +553,19 @@ class EnlaceTrama:
 
     def fijar_ganancias(self, eje, kp, ki):
         return self.consola(f"k {eje} {kp:.4f} {ki:.4f}", 0.4)
+
+    def configurar(self, prot=None, lim_pan=None, lim_tilt=None):
+        """Fija protecciones y/o límites en el ESP32 (trama CONFIG, sin pausar el enlace). Lo que
+        no se pasa queda como está. El ESP32 valida, guarda los límites y responde con lo vigente
+        (CONFIG_ESP); si rechaza algo, el motivo llega como mensaje '#'."""
+        cfg = self.config_esp
+        if cfg is None:
+            return False, "el ESP32 no informa protecciones ni límites (¿firmware anterior al 09-12-2026?)"
+        prot = cfg["prot"] if prot is None else int(prot)
+        lim_pan = cfg["lim"]["pan"] if lim_pan is None else lim_pan
+        lim_tilt = cfg["lim"]["tilt"] if lim_tilt is None else lim_tilt
+        self._tx(trama_config(self.seq, prot, lim_pan, lim_tilt))
+        return True, "enviado al ESP32 (confirma en «Mensajes del ESP32»)"
 
     def atender(self):
         """Avanza la ventana de consola. Barato si no hay nada pendiente."""
@@ -620,6 +676,19 @@ class EnlaceSimulado(_SinMando):
     def ganancias(self):
         return {n: (float(c.kp), float(c.ki)) for n, c in zip(("pan", "tilt"), self.ctl)}
 
+    def configurar(self, prot=None, lim_pan=None, lim_tilt=None):
+        """Igual que el ESP32: valida (±90°, 2° de recorrido mínimo) y aplica todo o nada."""
+        cfg = self.config_esp
+        lp = list(lim_pan) if lim_pan is not None else cfg["lim"]["pan"]
+        lt = list(lim_tilt) if lim_tilt is not None else cfg["lim"]["tilt"]
+        for n, (lo, hi) in (("pan", lp), ("tilt", lt)):
+            if not (-90.0 <= lo and hi <= 90.0 and hi - lo >= 2.0):
+                return False, f"límites de {n} inválidos [{lo:g}, {hi:g}]"
+        self.config_esp = {"prot": cfg["prot"] if prot is None else int(prot) & PROT_TODAS,
+                           "lim": {"pan": lp, "tilt": lt}, "guardados": True}
+        self.lims = (tuple(lp), tuple(lt))
+        return True, "aplicado en el ESP32 simulado"
+
     def fijar_ganancias(self, eje, kp, ki):
         """Cambia el PI simulado en caliente (para probar el tablero en el PC)."""
         c = self.ctl[0 if eje == "pan" else 1]
@@ -638,6 +707,9 @@ class EnlaceSimulado(_SinMando):
         self.d_enlace_ns = int(P.lazo.retardo_enlace_s * 1e9)
         self.ext_ns = int(extrapolacion_max_s * 1e9)
         self.lims = (P.lazo.lim_pan_deg, P.lazo.lim_tilt_deg)
+        #* Como el ESP32 real: protecciones (sin efecto en la simulación) y límites configurables.
+        self.config_esp = {"prot": PROT_TODAS, "lim": {"pan": list(self.lims[0]), "tilt": list(self.lims[1])},
+                           "guardados": False}
         self.planta = [discretizar(PAN, Ts), discretizar(TILT, Ts)]
         self.ctl = [ControlEje(kp[i], ki[i]) for i in range(2)]
         self.x = [np.zeros(3), np.zeros(3)]

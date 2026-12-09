@@ -34,10 +34,10 @@
 //    tilt     AS5600 SDA           18     S     bus I2C 1 ("Wire1")
 //             AS5600 SCL           19     S
 //             AS5600 VCC           (5)    V     sólo alimentación desde la fila V del GPIO5
-//    pan      FIN tope positivo    33     S     un pin por tope, contra G
-//             FIN tope negativo    23     S     (sólo la señal: la fila V alimenta el AS5600 de pan)
-//    tilt     FIN tope positivo    32     S
+//    pan      FIN tope positivo    32     S     un pin por tope, contra G
 //             FIN tope negativo     4     S
+//    tilt     FIN tope positivo    33     S
+//             FIN tope negativo    23     S     (sólo la señal: la fila V alimenta el AS5600 de pan)
 //    enlace   RX0 <- TX de la RPi  3      S     pin 8 del header de la RPi (GPIO14, TXD)
 //             TX0 -> RX de la RPi  1      S     pin 10 del header de la RPi (GPIO15, RXD)
 //             GND común            (23)   G     debe ir a un pin GND de la RPi (6, 9, 14...)
@@ -46,8 +46,14 @@
 //* USAR_PINES_MICROPASO = false.
 //* FINALES DE CARRERA (04-12-2026): UN PIN POR TOPE, cuatro en total. Cada microswitch va solo,
 //* por sus contactos COM y NC, entre su pin y G:
-//*     GPIO33 ──[COM·NC tope + de pan]── G          GPIO23 ──[COM·NC tope − de pan]── G
-//*     GPIO32 ──[COM·NC tope + de tilt]── G         GPIO4  ──[COM·NC tope − de tilt]── G
+//*     GPIO32 ──[COM·NC tope + de pan]── G          GPIO4  ──[COM·NC tope − de pan]── G
+//*     GPIO33 ──[COM·NC tope + de tilt]── G         GPIO23 ──[COM·NC tope − de tilt]── G
+//! (09-12-2026) Hasta hoy la tabla decía pan = 33/23 y tilt = 32/4, pero en el laboratorio los
+//! microswitches quedaron cableados al revés: al pisar el tope de tilt se declaraba la falla de
+//! pan. Se corrigió en el firmware (no en el cableado): pan lee 32/4 y tilt lee 33/23.
+//! Comprobar el sentido de cada par pisando cada tope y leyendo el mensaje (tope POSITIVO o
+//! NEGATIVO): si un par sale invertido, intercambiar sus dos números en EJES, más abajo. El
+//! sentido sólo cambia el texto del mensaje; cualquiera de los dos topes corta igual.
 //* En reposo (contacto cerrado) el pin se lee LOW = "ok"; con el tope pisado o el cable cortado
 //* se lee HIGH = ACTIVO (ver FIN_CONTACTO_NC).
 //! Los cuatro pines tienen pull-up INTERNO, así que no hace falta ningún componente. No usar
@@ -179,13 +185,16 @@ struct ConfigEje {
 //? muestre oscilación a la frecuencia de resonancia (~22 Hz en pan).
 //todo Medir el recorrido mecánico libre de cada eje y ajustar limMinDeg / limMaxDeg.
 //todo Los límites por software deben quedar ANTES de los topes físicos (≥ MARGEN_LIMITE_DEG).
+//* (09-12-2026) limMinDeg / limMaxDeg son ahora los valores de ARRANQUE: el tablero (trama
+//* CONFIG) o el comando 'l' de la consola los cambian y quedan GUARDADOS en la memoria del ESP32,
+//* igual que el cero y los signos. 'b borrar' vuelve a estos.
 //* signoMotor, signoSensor y ceroRaw son valores de ARRANQUE: los comandos 'i' y 'z' de la
 //* consola los corrigen y los guardan en la memoria del ESP32 (no hace falta recompilar).
 //todo Cuando estén medidos, copiarlos aquí también (los imprime 'p'), para no depender de la memoria.
 constexpr ConfigEje EJES[2] = {
   //   nombre  STEP DIR EN FAULT FIN− FIN+ SDA SCL bus  sgnM sgnS  rel   cero   limMin  limMax   Kp    Ki
-  {   "pan",    12, 14, 13, PIN_NC,  23,  33, 21, 22, 0, +1,  +1, 1.0f,   -1,  -60.0f, +60.0f, 3.0f,  2.25f },
-  {   "tilt",   26, 25, 27, PIN_NC,   4,  32, 18, 19, 1, +1,  +1, 1.0f,   -1,  -30.0f, +30.0f, 10.0f, 25.0f },
+  {   "pan",    12, 14, 13, PIN_NC,   4,  32, 21, 22, 0, +1,  +1, 1.0f,   -1,  -60.0f, +60.0f, 3.0f,  2.25f },
+  {   "tilt",   26, 25, 27, PIN_NC,  23,  33, 18, 19, 1, +1,  +1, 1.0f,   -1,  -30.0f, +30.0f, 10.0f, 25.0f },
 };
 constexpr uint8_t EJE_PAN  = 0;
 constexpr uint8_t EJE_TILT = 1;
@@ -212,6 +221,23 @@ constexpr uint32_t RETARDO_FILTRO_AS5600_US = 275;   // ≈ mitad del asentamien
 // ============================================================================
 constexpr bool  USAR_PIN_FAULT       = false;   //! nFAULT no cableado: si se cablea, poner true y su GPIO en EJES
 constexpr float MARGEN_LIMITE_DEG    = 5.0f;    // θ_med fuera de [lím − margen, lím + margen] -> falla
+//* Rango aceptado para los límites configurables (tablero o 'l'): ±90° = recorrido de diseño de
+//* 180° por eje. El recorrido mínimo evita un eje "trabado" por un límite mal escrito.
+constexpr float LIM_ABS_DEG          = 90.0f;
+constexpr float LIM_RECORRIDO_MIN_DEG = 2.0f;
+
+//* PROTECCIONES DESACTIVABLES (09-12-2026), desde el tablero o con 'f' en la consola. Un bit por
+//* protección, 1 = activa. Viajan en la trama CONFIG (pt/enlace.py usa los mismos valores).
+//! Al arrancar quedan SIEMPRE todas activas: NO se guardan en la memoria. Una protección apagada
+//! para una prueba no puede quedar apagada sin que nadie lo sepa al día siguiente.
+//! No son desactivables: el sensor (sin θ_med el PI empuja a ciegas contra el tope), nFAULT y el
+//! watchdog del enlace (si la RPi se cae, los motores tienen que quedar retenidos).
+constexpr uint8_t PROT_TOPES_PAN  = 0x01;   // finales de carrera de pan
+constexpr uint8_t PROT_TOPES_TILT = 0x02;   // finales de carrera de tilt
+constexpr uint8_t PROT_LIMITES    = 0x04;   // falla por θ_med fuera de los límites (+ margen), ambos ejes
+constexpr uint8_t PROT_PASOS      = 0x08;   // falla por pérdida de pasos (ACT-5)
+constexpr uint8_t PROT_TODAS      = 0x0F;
+//? Apagar PROT_LIMITES sólo quita la FALLA: la referencia se sigue recortando a los límites.
 constexpr float UMBRAL_PERDIDA_DEG   = 2.0f;    // |θ_pasos − θ_med| > umbral -> pérdida de pasos (ACT-5)
 //* Con pasos gruesos (1/1 = 1,8°) el umbral efectivo sube a 2,5 pasos para no dar fallas falsas.
 constexpr float UMBRAL_PERDIDA_PASOS = 2.5f;

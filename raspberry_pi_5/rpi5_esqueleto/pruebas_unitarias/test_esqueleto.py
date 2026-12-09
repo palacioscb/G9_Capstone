@@ -1815,6 +1815,80 @@ def test_banda_muerta_quita_el_ciclo_limite():
     assert err < 0.15 + res, err
 
 
+
+#* ---- Protecciones y límites del ESP32 (09-12-2026) ------------------------------------------------
+def test_config_esp32_tramas_y_enlace():
+    """CONFIG / CONFIG_ESP: ida y vuelta; el enlace guarda lo vigente y configurar completa lo que falta."""
+    import time as _t
+    from pt.enlace import trama_config, trama_config_esp, leer_config, TIPO_CONFIG, PROT_TODAS, PROTECCIONES
+    cfg = {"prot": 0x0B, "lim": {"pan": [-45.0, 50.0], "tilt": [-20.0, 25.5]}, "guardados": True}
+    _, _, carga, _ = leer_trama(trama_config_esp(3, cfg))
+    assert leer_config(carga) == cfg
+    _, tipo, carga, _ = leer_trama(trama_config(1))
+    assert (tipo, carga) == (TIPO_CONFIG, b"")
+    _, _, carga, _ = leer_trama(trama_config(1, 0x05, (-10.0, 10.0), (-5.0, 5.0)))
+    assert struct.unpack("<Bffff", carga) == (5, -10.0, 10.0, -5.0, 5.0)
+    assert set(PROTECCIONES) == {"topes_pan", "topes_tilt", "limites", "pasos"} and PROT_TODAS == 0x0F
+    #* Firmware sin la trama: no se puede configurar y se dice por qué.
+    enl = EnlaceTrama(P.enlace, habilitar=False, puerto_serie=_SerialFalso(_telemetria_falsa()))
+    try:
+        _t.sleep(0.2)
+        ok, d = enl.configurar(prot=PROT_TODAS)
+        assert enl.config_esp is None and not ok and "firmware" in d
+    finally:
+        enl._corriendo = False
+    enl = EnlaceTrama(P.enlace, habilitar=False, puerto_serie=_SerialFalso(_telemetria_falsa() + trama_config_esp(9, cfg)))
+    try:
+        assert _esperar(lambda: enl.config_esp is not None)
+        assert enl.config_esp == cfg
+        assert enl.configurar(prot=PROT_TODAS)[0]                  # sólo protecciones: los límites quedan
+        tr = [c for (tp, c) in _tramas(enl.s.escrito) if tp == TIPO_CONFIG]
+        assert struct.unpack("<Bffff", tr[-1]) == (PROT_TODAS, -45.0, 50.0, -20.0, 25.5)
+        assert enl.configurar(lim_tilt=(-10.0, 12.0))[0]          # sólo tilt: lo demás como está
+        tr = [c for (tp, c) in _tramas(enl.s.escrito) if tp == TIPO_CONFIG]
+        assert struct.unpack("<Bffff", tr[-1]) == (0x0B, -45.0, 50.0, -10.0, 12.0)
+    finally:
+        enl._corriendo = False
+
+
+def test_mando_protecciones_y_limites():
+    """El tablero apaga protecciones y cambia límites; la RPi adopta los límites que informa el ESP32."""
+    import main as programa
+    from pt.barrido import Barrido
+    from pt.control import ReferenciaVisual
+    from pt.enlace import EnlaceSimulado
+    from pt.mando import Mando
+    from pt.objetivo_virtual import PruebaVirtual
+    from pt.registro import Grabacion
+    import tempfile
+    Pp = Parametros()
+    m = Mando(Pp.lazo.lim_pan_deg, Pp.lazo.lim_tilt_deg)
+    todas = {"topes_pan": True, "topes_tilt": True, "limites": True, "pasos": True}
+    for malo in ({"accion": "protecciones", **todas, "pasos": 1},            # 1 no es true
+                 {"accion": "protecciones", "topes_pan": False},             # faltan las demás
+                 {"accion": "limites", "pan_min": -60, "pan_max": 60, "tilt_min": 10, "tilt_max": 9},
+                 {"accion": "limites", "pan_min": -95, "pan_max": 60, "tilt_min": -30, "tilt_max": 30},
+                 {"accion": "limites", "pan_min": 0, "pan_max": 1, "tilt_min": -30, "tilt_max": 30}):
+        assert not m.pedir(malo)[0], malo
+    enl = EnlaceSimulado(Pp)
+    enl.avanzar_hasta(1_000_000_000)
+    sup = Supervisor(Pp.supervisor)
+    ref = ReferenciaVisual(Pp, Geometria.desde_parametros(Pp))
+    barrido = Barrido(Pp.barrido, Pp.lazo.lim_pan_deg, Pp.lazo.lim_tilt_deg)
+    with tempfile.TemporaryDirectory() as d:
+        vivo = programa.MandoEnVivo(m, enl, sup, ref, Grabacion(d),
+                                    prueba=PruebaVirtual(Pp.lazo.lim_pan_deg, Pp.lazo.lim_tilt_deg))
+        lim = programa.LimitesDelESP32(Pp, enl, barrido, vivo)
+        assert m.pedir({"accion": "protecciones", **todas, "topes_tilt": False, "pasos": False})[0]
+        assert m.pedir({"accion": "limites", "pan_min": -40, "pan_max": 45, "tilt_min": -15, "tilt_max": 20})[0]
+        vivo.aplicar(DetectorLaser(Pp.deteccion), 1.0)
+        assert enl.config_esp["prot"] == 0x05 and "apagadas topes_tilt, pasos" in m.historial[-2][2]
+        lim.actualizar()
+        assert Pp.lazo.lim_pan_deg == (-40.0, 45.0) and Pp.lazo.lim_tilt_deg == (-15.0, 20.0)
+        assert barrido.lim_tilt == (-15.0, 20.0) and vivo.prueba.lim["pan"] == (-40.0, 45.0)
+        assert m.estado()["lim"]["tilt"] == [-15.0, 20.0]
+        assert not m.pedir({"accion": "referencia", "pan": 50.0, "tilt": 0.0})[0]   # fuera de los límites nuevos
+
 if __name__ == "__main__":
     fallas = 0
     for nombre, f in list(globals().items()):
