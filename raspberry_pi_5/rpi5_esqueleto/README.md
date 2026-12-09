@@ -322,6 +322,30 @@ Con el modo prueba activo, la plataforma **sólo obedece lo que se le da a mano*
 - Sin `--registro`, el enlace «Registro completo de la corrida» del tablero aparece apagado y `/registro.csv` devuelve 404. La exportación de `/historial.csv` y `/telemetria.csv` sigue disponible, porque esas salen de memoria.
 - Al terminar, `main.py` dice si guardó algo y dónde.
 
+## 6c. Prueba con objetivo virtual: escalón, seno, rampas y círculo (09-12-2026)
+
+Grupo **«Prueba con objetivo virtual»** en la tarjeta *Plataforma (ESP32)* del tablero. Sirve para mostrar la respuesta del controlador y el seguimiento real sin un objetivo físico que haga el recorrido. La trayectoria la genera la RPi (`pt/objetivo_virtual.py`) y la plataforma real la sigue.
+
+| Señal | Qué hace (desde la posición actual) | Para qué |
+|---|---|---|
+| escalón | salta A y se queda | t. de subida, sobrepaso, establecimiento, error final |
+| cuadrada | 0 ↔ A con frecuencia f (saltos de subida y de bajada) | varios escalones en un CSV |
+| seno | A·sen(2πft) | error de seguimiento, ganancia y desfase a esa f |
+| triangular | rampas a ±4Af °/s | error de seguimiento de una rampa (efecto de ω_ff) |
+| círculo | pan = A·sen, tilt = A(1 − cos), parte sin salto | seguimiento en los dos ejes a la vez |
+
+**Modo:**
+- **consigna (PI del ESP32):** θ_ref = objetivo, directo al ESP32, y ω_ff = dθ/dt exacta si la casilla «Feedforward» está activa. Mide el lazo interno sin cámara ni predictor.
+- **cámara (seguimiento completo):** el objetivo se proyecta en la imagen con la pose real del AS5600 en cada cuadro y **reemplaza a la detección**. Pasa por la geometría, el estimador/predictor, ω_ff, el supervisor y la latencia real del cuadro. Si sale del cuadro, no se ve. Funciona aunque esté activo el «Modo prueba», que conviene dejar puesto para que ninguna detección real se meta.
+
+**Cómo se usa:** habilitar motores, llevar la plataforma al punto de partida («Ir»), elegir señal, eje, modo, A, f y duración, y apretar «Iniciar prueba». La prueba dura 1 s quieta + la duración + 1 s quieta, se **graba sola** en `registros/exp_<etiqueta>_<fecha>.csv` (p. ej. `esc_pan_ref_A10`, `seno_tilt_cam_A5_f0p5`) y al terminar la plataforma **retiene** donde quedó el objetivo. «Detener prueba», «Cortar motores», «Ir», «Retener aquí» o «Volver al seguimiento» la cortan.
+
+**En el CSV:** `obj_v_pan`, `obj_v_tilt` = objetivo virtual en el instante de exposición (misma base de tiempo que `pan_med`, `tilt_med`). Error real = `obj_v_* − *_med`. La consigna enviada está en `pan_ref`/`tilt_ref` y `wff_*`.
+
+**Límites:** se rechaza la prueba si desde la posición actual se saldría de `lim_pan_deg`/`lim_tilt_deg` (con 0,5° de margen) o si la velocidad pico (A·2πf en seno y círculo, 4Af en triangular) pasa ω_max = 180 °/s. Conviene usar una duración con un número entero de períodos.
+
+**Verificado en simulación** (`--fuente sintetica --enlace simulado --tiempo-real`): escalón, cuadrada, seno, triangular y círculo en los dos modos. Corte a mitad de camino retiene donde iba el objetivo. Seno de 8° a 0,5 Hz con ω_ff: error RMS 0,33° (consigna) y 0,62° (cámara). Falta probarlo con la plataforma real.
+
 ## 7. Barrido de búsqueda: el estado BARRIDO (03-12-2026)
 
 **Para qué:** si el objetivo sale del cuadro, antes la plataforma se quedaba quieta mirando donde lo vio por última vez y había que buscarlo a mano. Ahora, entre PÉRDIDA y BÚSQUEDA, recorre su campo por si el objetivo salió del cuadro.

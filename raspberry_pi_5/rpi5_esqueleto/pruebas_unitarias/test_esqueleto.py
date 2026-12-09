@@ -1733,6 +1733,64 @@ def test_cadena_de_estados_al_perder_el_objetivo():
 
 
 
+def test_objetivo_virtual_perfiles_y_limites():
+    """Prueba con objetivo virtual: perfiles continuos donde corresponde, saltos donde no, y se
+    rechaza lo que se saldría de los límites o pasaría ω_max."""
+    from pt.objetivo_virtual import Perfil, PruebaVirtual, forma, T_PREVIO_S
+    pv = PruebaVirtual((-60.0, 60.0), (-30.0, 30.0), 180.0)
+    esc = Perfil("escalon", "pan", "consigna", 10.0, 0.0, 3.0)
+    assert forma(esc, -0.01)[0] == 0.0 and forma(esc, 0.0)[0] == 10.0 and forma(esc, 99)[0] == 10.0
+    cua = Perfil("cuadrada", "tilt", "consigna", 5.0, 0.5, 4.0)
+    assert [forma(cua, x)[1] for x in (0.1, 1.1, 2.1, 3.1)] == [5.0, 0.0, 5.0, 0.0]
+    for tipo, eje in (("seno", "pan"), ("triangular", "ambos"), ("circulo", "ambos")):
+        p = Perfil(tipo, eje, "camara", 8.0, 0.5, 4.0)
+        assert forma(p, 0.0)[:2] == (0.0, 0.0)                   # parte en el origen, sin salto
+        ant = forma(p, 0.0)
+        for i in range(1, 401):                                  # continuo: pasos chicos
+            x = forma(p, 4.0 * i / 400)
+            assert abs(x[0] - ant[0]) < 0.5 and abs(x[1] - ant[1]) < 0.5, (tipo, i)
+            ant = x
+    assert pv.validar(Perfil("seno", "pan", "consigna", 40.0, 1.0, 5.0), (0, 0))       # 251 °/s
+    assert pv.validar(Perfil("escalon", "tilt", "consigna", 25.0, 0.0, 3.0), (10, 10))  # tilt a 35°
+    assert pv.validar(Perfil("circulo", "pan", "camara", 5.0, 0.5, 4.0), (0, 0))       # círculo: ambos
+    assert pv.validar(Perfil("seno", "pan", "camara", 10.0, 0.5, 4.0), (0, 0)) is None
+    #* Detener a mitad de camino: retiene donde IBA el objetivo, no donde terminaría el perfil.
+    ok, etq = pv.iniciar(100.0, (5.0, 2.0), Perfil("cuadrada", "pan", "consigna", 6.0, 0.5, 6.0))
+    assert ok and etq == "cuad_pan_ref_A6_f0p5" and pv.activa
+    assert not pv.terminada(100.0 + T_PREVIO_S + 6.0) and pv.terminada(100.0 + T_PREVIO_S + 7.0)
+    t_medio = 100.0 + T_PREVIO_S + 1.5                           # medio período en 0
+    assert pv.detener(t_medio) == (5.0, 2.0) and not pv.activa
+
+
+def test_objetivo_virtual_se_ve_con_la_pose_real():
+    """Modo cámara: el objetivo se proyecta con la pose del cuadro; la dirección que reconstruye
+    la geometría es la del objetivo, y fuera del cuadro no se ve."""
+    from pt.objetivo_virtual import Perfil, PruebaVirtual
+    geo = Geometria.desde_parametros(Parametros())
+    pv = PruebaVirtual((-60.0, 60.0), (-30.0, 30.0))
+    pv.iniciar(0.0, (10.0, -5.0), Perfil("seno", "ambos", "camara", 6.0, 0.25, 8.0))
+    for t, pose in ((0.5, (10.0, -5.0)), (2.0, (12.0, -3.0)), (3.0, (14.0, 0.0))):
+        r = pv.deteccion(t, pose, geo)
+        assert r.valido and r.motivo == "virtual"
+        pan, tilt = geo.direccion_mundo(r.u, r.w, *pose)
+        obj = pv.objetivo(t)
+        assert abs(pan - obj[0]) < 1e-6 and abs(tilt - obj[1]) < 1e-6
+    assert not pv.deteccion(2.0, (60.0, -5.0), geo).valido         # la cámara mira a otro lado
+
+
+def test_mando_valida_la_prueba_virtual():
+    from pt.mando import Mando
+    m = Mando((-60, 60), (-30, 30))
+    ok, (acc, args) = m.validar({"accion": "prueba_virtual", "tipo": "seno", "eje": "pan", "modo": "camara",
+                                 "amplitud": 10, "frecuencia": 0.5, "duracion": 8})
+    assert ok and acc == "prueba_virtual" and args["amplitud"] == 10.0
+    assert not m.validar({"accion": "prueba_virtual", "tipo": "chirp", "eje": "pan", "modo": "camara",
+                          "amplitud": 10, "frecuencia": 0.5, "duracion": 8})[0]
+    assert not m.validar({"accion": "prueba_virtual", "tipo": "seno", "eje": "pan", "modo": "camara",
+                          "amplitud": 90, "frecuencia": 0.5, "duracion": 8})[0]
+    assert m.validar({"accion": "detener_prueba"})[0]
+
+
 if __name__ == "__main__":
     fallas = 0
     for nombre, f in list(globals().items()):

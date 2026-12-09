@@ -287,16 +287,11 @@ class EnlaceTrama:
         self.puede_mover = bool(habilitar)
         self._visto_activo = False
         self._t_latido = 0.0
+        #* (09-12-2026) Si el puerto lo abre esta clase, también puede volver a abrirlo cuando
+        #* falla (ver _leer). Un puerto inyectado (pruebas) no se reabre.
+        self._puede_reabrir = puerto_serie is None
         if puerto_serie is None:
-            import serial                                # python3-serial (apt) / pyserial (pip)
-            s = serial.Serial()
-            s.port, s.baudrate, s.timeout = pe.puerto, pe.baudios, 0.005
-            s.dtr = False                                #! no reiniciar el ESP32 al abrir el puerto
-            s.rts = False
-            s.open()
-            time.sleep(0.2)
-            s.reset_input_buffer()
-            puerto_serie = s
+            puerto_serie = self._abrir_puerto(pe)
         self.s, self.pe = puerto_serie, pe
         self.seq = 0
         self.reloj = RelojESP32()
@@ -309,6 +304,10 @@ class EnlaceTrama:
         #* exportables desde el monitor (/telemetria.csv). ~24 000 tuplas, unos 3 MB.
         self.historial_tel = collections.deque(maxlen=200 * 120)
         self.tramas_rx = 0
+        #* Diagnóstico del puerto (09-12-2026): se ven en el tablero como líneas "! enlace: ..."
+        self.errores_puerto = 0                         # excepciones de lectura o escritura
+        self.reaperturas = 0                            # veces que se volvió a abrir el puerto
+        self._puerto_caido = False
         self._lock_tx = threading.Lock()
         self._t_ult_tx = 0.0                             # time.monotonic() de la última trama enviada
         self._silencio = float(silencio_consola_s)
@@ -326,18 +325,81 @@ class EnlaceTrama:
             time.sleep(0.01)
 
     # ---- recepción -------------------------------------------------------------------------
+    @staticmethod
+    def _abrir_puerto(pe):
+        import serial                                    # python3-serial (apt) / pyserial (pip)
+        s = serial.Serial()
+        s.port, s.baudrate, s.timeout = pe.puerto, pe.baudios, 0.005
+        s.dtr = False                                    #! no reiniciar el ESP32 al abrir el puerto
+        s.rts = False
+        s.open()
+        time.sleep(0.2)
+        s.reset_input_buffer()
+        return s
+
+    def _registrar(self, texto):
+        """Mensaje propio de la RPi en el diagnóstico del tablero y en la terminal."""
+        linea = f"! enlace [{time.strftime('%H:%M:%S')}]: {texto}"
+        self.textos.append(linea)
+        print(linea, flush=True)
+
+    def _marcar_caido(self, origen, exc):
+        self.errores_puerto += 1
+        if not self._puerto_caido:                       # un solo aviso por caída
+            self._puerto_caido = True
+            self._registrar(f"error de {origen} del puerto ({type(exc).__name__}: {exc})")
+
+    def _reabrir(self):
+        """Cierra y vuelve a abrir el puerto hasta lograrlo (o hasta cerrar el enlace)."""
+        with self._lock_tx:
+            try:
+                self.s.close()
+            except Exception:
+                pass
+        espera = 0.2
+        while self._corriendo:
+            time.sleep(espera)
+            try:
+                s = self._abrir_puerto(self.pe)
+            except Exception as exc:
+                espera = min(espera * 2, 2.0)
+                self._registrar(f"no se pudo reabrir {self.pe.puerto} ({exc}); reintento en {espera:.1f} s")
+                continue
+            with self._lock_tx:
+                self.s = s
+            self.reaperturas += 1
+            self._puerto_caido = False
+            self._registrar(f"puerto {self.pe.puerto} reabierto (reapertura n.º {self.reaperturas})")
+            return
+
     def _leer(self):
+        #! Antes (hasta el 09-12-2026) una sola excepción del puerto hacía "break": el hilo moría
+        #! sin avisar y la RPi no volvía a recibir telemetría hasta reiniciar main.py. Ahora se
+        #! registra el error, se reabre el puerto y se sigue leyendo. Las consignas que manda el
+        #! lazo principal reactivan la telemetría del ESP32 solas.
         buf = b""
         while self._corriendo:
             try:
                 datos = self.s.read(self.s.in_waiting or 1)
-            except Exception:
-                break
+            except Exception as exc:
+                if not self._corriendo:
+                    break
+                self._marcar_caido("lectura", exc)
+                if not self._puede_reabrir:
+                    self._registrar("puerto inyectado: no se reabre, el hilo de lectura termina")
+                    break
+                self._reabrir()
+                buf = b""                                # lo que quedó a medias ya no sirve
+                continue
             if not datos:
                 continue
             t_llegada = time.monotonic_ns()
             buf += datos
-            buf = self._consumir(buf, t_llegada)
+            try:
+                buf = self._consumir(buf, t_llegada)
+            except Exception as exc:                     #! un dato raro no debe matar el hilo
+                self._registrar(f"trama descartada ({type(exc).__name__}: {exc})")
+                buf = b""
 
     def _consumir(self, buf, t_llegada):
         while buf:
@@ -381,9 +443,23 @@ class EnlaceTrama:
         return buf
 
     # ---- envío ---------------------------------------------------------------------------
-    def _tx(self, trama):
+    def _escribir(self, datos):
+        """Escribe en el puerto sin dejar que una excepción tumbe el lazo principal. Con el
+        puerto caído (o reabriéndose) la trama se pierde: el watchdog del ESP32 lo cubre."""
         with self._lock_tx:
-            self.s.write(trama)
+            try:
+                self.s.write(datos)
+                return True
+            except Exception as exc:
+                self.errores_puerto += 1
+                ahora = time.monotonic()
+                if ahora - getattr(self, "_t_aviso_tx", 0.0) >= 1.0:   # a lo más un aviso por segundo
+                    self._t_aviso_tx = ahora
+                    self._registrar(f"error de escritura del puerto ({type(exc).__name__}: {exc})")
+                return False
+
+    def _tx(self, trama):
+        if self._escribir(trama):
             self.seq = (self.seq + 1) & 0xFF
             self._t_ult_tx = time.monotonic()
 
@@ -450,8 +526,7 @@ class EnlaceTrama:
         c, ahora = self._cons, time.monotonic()
         if c["fase"] == "silencio":
             if ahora - self._t_ult_tx >= self._silencio:
-                with self._lock_tx:
-                    self.s.write((c["linea"] + "\n").encode("ascii"))
+                self._escribir((c["linea"] + "\n").encode("ascii"))
                 self.textos.append("> " + c["linea"])
                 c["fase"], c["t"] = "respuesta", ahora
         elif ahora - c["t"] >= c["espera"]:

@@ -41,6 +41,7 @@ from pt.barrido import Barrido
 from pt.enlace import EnlaceNulo, EnlaceTrama, EnlaceSimulado
 from pt.registro import Registro, Grabacion
 from pt.formas import INCORPORADAS
+from pt.objetivo_virtual import PruebaVirtual, Perfil
 
 #* Carpeta donde van los CSV cuando se piden (--registro, y las grabaciones del tablero).
 CARPETA_REGISTROS = "registros"
@@ -228,7 +229,8 @@ def lista_de_ajustes(a, P, con_camara):
         Ajuste("detector", "Detector", "Objetivo", "opcion", a.detector, opciones=DETECTORES,
                ayuda="rojo = láser; luz = flash; avion = avión por forma; ovni = objeto circular por forma; "
                      "avion_rojo = avión por color; brillo = pico de brillo (original). "
-                     "Al cambiarlo se aplica el perfil de ese objetivo (cámara, umbrales y predictor)."),
+                     "Al cambiarlo se aplica el perfil de ese objetivo (cámara, umbrales y predictor). "
+                     "El detector es sólo el algoritmo; el perfil (arriba) es el juego completo guardado."),
         Ajuste("rojo.v_umbral", "Umbral de rojo (plano V)", "Detector", "int", P.deteccion_roja.v_umbral, 129, 255, 1,
                detector="rojo", ayuda="128 = neutro, 255 = rojo puro."),
         Ajuste("rojo.y_min", "Brillo mínimo (plano Y)", "Detector", "int", P.deteccion_roja.y_min, 0, 255, 1,
@@ -502,12 +504,19 @@ class MandoEnVivo:
     #* Lo que el firmware sólo acepta por su consola de texto (ganancias, cero, estado, prueba de
     #* signos) se pide con enl.consola(): el enlace se pausa cerca de 1,5 s y sigue solo.
 
-    def __init__(self, m, enl, sup, ref, grab):
+    def __init__(self, m, enl, sup, ref, grab, prueba=None):
         self.m, self.enl, self.sup, self.ref, self.grab = m, enl, sup, ref, grab
         self.manual = None          # (pan, tilt) [°]: referencia de prueba. None = seguimiento
         self.archivos = None        # descargas del tablero (lo fija MonitorRed)
+        #* Prueba con objetivo virtual (09-12-2026, pt/objetivo_virtual.py): la trayectoria la
+        #* genera la RPi y la plataforma real la sigue. Mientras corre, manda ella (no la visión).
+        self.prueba = prueba
+        self._t = 0.0               # último instante visto (para el estado del tablero)
 
     def aplicar(self, det, t):
+        self._t = t
+        if self.prueba is not None and self.prueba.terminada(t):
+            self._terminar_prueba("terminada")
         for accion, args, origen in self.m.pendientes():
             try:
                 texto = self._uno(accion, args, det, t)
@@ -516,6 +525,28 @@ class MandoEnVivo:
                 texto = f"{accion}: no aplicado ({ex!r})"
             print(f"Mando ({origen or 'local'}): {texto}")
             self.m.anotar(texto, origen)
+
+    def _grabar(self, etiqueta):
+        ruta = self.grab.iniciar(etiqueta)
+        if self.archivos is not None:
+            self.archivos[os.path.basename(ruta)] = lambda r=ruta: r
+        return ruta
+
+    def _terminar_prueba(self, causa, anotar=True):
+        """Fin (o corte) de la prueba virtual: retiene donde quedó el objetivo y cierra su CSV."""
+        if self.prueba is None or not self.prueba.activa:
+            return None
+        final = self.prueba.detener(self._t)
+        if getattr(self.enl, "puede_mover", False):
+            self.manual = (round(final[0], 3), round(final[1], 3))
+        hecho = self.grab.detener()
+        texto = (f"prueba virtual {causa}" + (f"; retiene en pan {self.manual[0]:+.2f}°, tilt {self.manual[1]:+.2f}°"
+                                              if self.manual else "")
+                 + (f"; grabación guardada: {hecho[1]} ({hecho[2]} filas)" if hecho else ""))
+        if anotar:                  # si no, lo anota quien lo pidió (aplicar)
+            print(f"Mando: {texto}")
+            self.m.anotar(texto, "")
+        return texto
 
     def _desde_cero(self, det, t, causa):
         """La pose o el objetivo cambiaron de golpe: estimador y detector parten de nuevo, y la
@@ -537,6 +568,10 @@ class MandoEnVivo:
             self._desde_cero(det, t, "motores habilitados")
             sup.rearmar(t, "habilitar desde el tablero")
             return "motores HABILITADOS"
+        #* Cualquier orden que tome la plataforma a mano corta la prueba virtual en curso.
+        if accion in ("deshabilitar", "retener", "cero", "referencia", "seguimiento", "rearmar") \
+                and self.prueba is not None and self.prueba.activa:
+            self._terminar_prueba(f"cortada por «{accion}»")
         if accion == "deshabilitar":
             ok, d = enl.deshabilitar()
             self.manual = None
@@ -587,10 +622,27 @@ class MandoEnVivo:
             det.reiniciar()
             sup.reiniciar_busqueda(t, "fin de la referencia manual")
             return "vuelve al seguimiento (retiene hasta adquirir el objetivo)"
+        if accion == "prueba_virtual":
+            if self.prueba is None:
+                return "prueba virtual: no disponible"
+            if not enl.puede_mover or tel is None:
+                return "prueba virtual: primero habilitar los motores"
+            if self.prueba.activa:
+                self._terminar_prueba("reemplazada por otra")
+            p = Perfil(**args)
+            #* Origen = donde está la plataforma ahora. Para partir de otro lado: «Ir» antes.
+            ok, d = self.prueba.iniciar(t, (tel.pan_med, tel.tilt_med), p)
+            if not ok:
+                return f"prueba virtual no iniciada: {d}"
+            self.manual = None
+            self._desde_cero(det, t, "prueba virtual")
+            ruta = self._grabar(d)
+            return (f"prueba virtual «{d}» ({p.modo}) desde pan {self.prueba.origen[0]:+.2f}°, "
+                    f"tilt {self.prueba.origen[1]:+.2f}°, {self.prueba.total_s():.1f} s; grabando en {ruta}")
+        if accion == "detener_prueba":
+            return self._terminar_prueba("detenida", anotar=False) or "no había prueba virtual en curso"
         if accion == "grabar":
-            ruta = self.grab.iniciar(args["etiqueta"])
-            if self.archivos is not None:
-                self.archivos[os.path.basename(ruta)] = lambda r=ruta: r
+            ruta = self._grabar(args["etiqueta"])
             return f"grabando «{args['etiqueta']}» en {ruta}"
         if accion == "detener_grabacion":
             hecho = self.grab.detener()
@@ -607,7 +659,8 @@ class MandoEnVivo:
             gan={k: list(v) for k, v in (getattr(enl, "ganancias", None) or {}).items()},
             consola=bool(getattr(enl, "consola_pendiente", getattr(enl, "en_consola", False))),
             grab={"activa": g.activa, "etiqueta": g.etiqueta, "filas": g.reg.n if g.activa else 0},
-            grabs=[[n, filas, etq] for (n, _, filas, etq) in g.hechas[-8:]])
+            grabs=[[n, filas, etq] for (n, _, filas, etq) in g.hechas[-8:]],
+            prueba=self.prueba.estado(self._t) if self.prueba is not None else None)
         return self.m.estado()
 
 
@@ -846,7 +899,8 @@ def main():
     mando = None
     if a.monitor and not a.monitor_solo_lectura and not a.sin_mando:
         from pt.mando import Mando
-        mando = MandoEnVivo(Mando(P.lazo.lim_pan_deg, P.lazo.lim_tilt_deg), enl, sup, ref, grab)
+        mando = MandoEnVivo(Mando(P.lazo.lim_pan_deg, P.lazo.lim_tilt_deg), enl, sup, ref, grab,
+                            prueba=PruebaVirtual(P.lazo.lim_pan_deg, P.lazo.lim_tilt_deg, P.lazo.omega_ff_max))
     mon = MonitorRed(a, P, geo, enl, reg, ajustes=vivo.aj if vivo else None, mando=mando) if a.monitor else None
     if mon:
         print("Monitor (abrir en el navegador de un equipo en la misma red):")
@@ -876,6 +930,8 @@ def main():
             if mando:
                 mando.aplicar(det, t)            #* órdenes del tablero, ya validadas (pt/mando.py)
             manual = mando.manual if mando else None
+            prueba = mando.prueba if (mando and mando.prueba is not None and mando.prueba.activa) else None
+            virtual_cam = prueba is not None and prueba.camara
             seguimiento = sup.estado == Estado.SEGUIMIENTO
 
             # --- PI: detección -----------------------------------------------------------------
@@ -891,10 +947,20 @@ def main():
             else:
                 r = det.procesar(c.img, usar_ventana=seguimiento, v=c.v)
 
+            if virtual_cam:
+                #* Prueba con objetivo virtual, modo cámara: la detección real se calcula igual (mismo
+                #* tiempo de proceso) pero se REEMPLAZA por el objetivo virtual proyectado con la pose
+                #* real del cuadro. Desde aquí el lazo es el de siempre.
+                t_obj = c.instante(None)
+                pose = enl.angulos_en(t_obj) if usar_pose else (0.0, 0.0)
+                r = prueba.deteccion(t_obj * 1e-9, pose, geo, r.t_proc_ms) if pose is not None else \
+                    type(r)(False, motivo="virtual sin pose", t_proc_ms=r.t_proc_ms)
+
             # --- CS-1 + EP: objetivo en el mundo, predicho al instante de aplicación ------------
             #* Instante de la fila donde está el objetivo (persiana rodante): ahí se lee la pose.
-            t_obj = c.instante(r.w if r.valido else None)
-            pose = enl.angulos_en(t_obj) if usar_pose else (0.0, 0.0)
+            if not virtual_cam:
+                t_obj = c.instante(r.w if r.valido else None)
+                pose = enl.angulos_en(t_obj) if usar_pose else (0.0, 0.0)
             t_envio = (c.t_entrega_ns + int(r.t_proc_ms * 1e6)) if tiempo_virtual else time.monotonic_ns()
             t_aplic = t_envio + retardo_ns
             med, e = ref.actualizar(t_obj, r, pose, t_aplic)
@@ -904,7 +970,7 @@ def main():
             #* los motores habilitados hace falta "Rearmar" en el tablero (pt/supervisor.py).
             #* Sólo se barre si hay con qué moverse y nadie tomó el mando a mano desde el tablero.
             puede_barrer = bool(P.barrido.activo and getattr(enl, "puede_mover", False)
-                               and manual is None and not P.lazo.modo_prueba)
+                               and manual is None and not P.lazo.modo_prueba and prueba is None)
             estado = sup.paso(t, med.valida, e.confianza, enl.ok(), enl.listo(), enl.en_falla(),
                               rearme_auto=not getattr(enl, "puede_mover", False),
                               barrido_ok=puede_barrer, barrido_listo=barrido.listo,
@@ -929,11 +995,20 @@ def main():
             else:
                 modo_seguro_avisado = False      # si vuelve a caer, se retiene de nuevo
                 if estado not in (Estado.INICIALIZACION, Estado.HOMING):
-                    if manual is not None:
+                    if prueba is not None and not virtual_cam:
+                        #* Prueba virtual, modo consigna: θ_ref = θ_obj en el instante en que el ESP32
+                        #* la aplica, y ω_ff = dθ_obj/dt exacta si el feedforward está activo.
+                        op, ot, vp, vt = prueba.objetivo(t_aplic * 1e-9)
+                        ff = P.lazo.usar_feedforward
+                        consigna = (op, ot, vp if ff else 0.0, vt if ff else 0.0)
+                        ref.ref_retencion = (op, ot)
+                    elif manual is not None:
                         #* Referencia de prueba del tablero: reemplaza a la del seguimiento (sin ω_ff).
                         consigna = (manual[0], manual[1], 0.0, 0.0)
                         ref.ref_retencion = (manual[0], manual[1])   # al volver, se retiene donde quedó
-                    elif P.lazo.modo_prueba:
+                    elif P.lazo.modo_prueba and not virtual_cam:
+                        #* (Con la prueba virtual en modo cámara el «modo prueba» no la frena: la
+                        #* detección real ya está reemplazada por el objetivo virtual.)
                         #* Modo prueba: se retiene donde está. La referencia sólo cambia con las
                         #* órdenes del tablero; ninguna detección mueve la plataforma.
                         consigna = ref.consigna(False, e, pose)
@@ -1007,7 +1082,9 @@ def main():
                      ff=int(P.lazo.usar_feedforward),
                      kp_pan=gan.get("pan", ("", ""))[0], ki_pan=gan.get("pan", ("", ""))[1],
                      kp_tilt=gan.get("tilt", ("", ""))[0], ki_tilt=gan.get("tilt", ("", ""))[1],
-                     manual=int(manual is not None), experimento=grab.etiqueta)
+                     manual=int(manual is not None), experimento=grab.etiqueta,
+                     obj_v_pan=prueba.objetivo(t_obj * 1e-9)[0] if prueba else float("nan"),
+                     obj_v_tilt=prueba.objetivo(t_obj * 1e-9)[1] if prueba else float("nan"))
             reg.fila(**fila_csv)
             if grab.activa:
                 grab.fila(**fila_csv)            #* experimento en curso: las mismas filas, en su propio CSV
